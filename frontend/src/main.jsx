@@ -9923,55 +9923,85 @@ function ShopApp() {
 
       {/* ── Customer Login Modal ── */}
       {showLoginModal && (
-        <div className="s2-modal-overlay" onClick={() => setShowLoginModal(false)}>
+        <div className="s2-login-overlay" onClick={() => setShowLoginModal(false)}>
           <div className="s2-login-modal" onClick={e => e.stopPropagation()}>
-            <button className="s2-login-close" onClick={() => setShowLoginModal(false)}>✕</button>
+            <button className="s2-login-close" onClick={() => setShowLoginModal(false)} aria-label="Close">
+              <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M14 4L4 14M4 4l10 10" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
+            </button>
+
+            {/* Brand */}
             <div className="s2-login-brand">
               <img src={shopLogoSrc} alt={shopName} className="s2-login-logo" onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src='/logo.png';}} />
+              <h2 className="s2-login-title">
+                {loginStep === 'phone' ? 'Welcome to ' : 'Verify your '}
+                <span className="s2-login-title-accent">{loginStep === 'phone' ? (shopName || 'ShopClaude') : 'number'}</span>
+              </h2>
+              <p className="s2-login-sub">
+                {loginStep === 'phone'
+                  ? 'Login or create an account using your mobile number.'
+                  : <>OTP sent to <strong>+91 {loginPhone.slice(0,2)}••••••{loginPhone.slice(-2)}</strong></>
+                }
+              </p>
             </div>
-            <h2 className="s2-login-title">{loginStep === 'phone' ? 'Sign In / Sign Up' : 'Enter OTP'}</h2>
+
             {loginStep === 'phone' ? (
-              <>
-                <p className="s2-login-sub">Enter your mobile number to continue</p>
+              <div className="s2-login-body">
+                <label className="s2-login-label">Mobile Number</label>
                 <div className="s2-login-phone-row">
-                  <span className="s2-login-cc">+91</span>
-                  <input className="s2-login-input" type="tel" inputMode="numeric" maxLength={10}
-                    placeholder="10-digit mobile number"
+                  <div className="s2-login-cc">
+                    <span className="s2-login-flag">🇮🇳</span>
+                    <span>+91</span>
+                  </div>
+                  <input className="s2-login-phone-input" type="tel" inputMode="numeric" maxLength={10}
+                    placeholder="Enter 10-digit number"
                     value={loginPhone}
                     onChange={e => { setLoginPhone(e.target.value.replace(/\D/g,'').slice(0,10)); setLoginError(''); }}
-                    onKeyDown={e => e.key === 'Enter' && handleSendOtp()}
+                    onKeyDown={e => e.key === 'Enter' && loginPhone.length === 10 && handleSendOtp()}
                     autoFocus />
                 </div>
                 {loginError && <p className="s2-login-error">{loginError}</p>}
-                <button className="s2-login-otp-btn" disabled={loginLoading || loginPhone.length !== 10}
+                <button className="s2-login-cta" disabled={loginLoading || loginPhone.length !== 10}
                   onClick={handleSendOtp}>
-                  {loginLoading ? 'Sending…' : 'Send OTP'}
+                  {loginLoading
+                    ? <><span className="s2-login-spinner" /> Sending OTP…</>
+                    : 'Continue with OTP →'}
                 </button>
-                <p className="s2-login-tos">By continuing, you agree to our terms of service.</p>
-              </>
-            ) : (
-              <>
-                <p className="s2-login-sub">OTP sent to +91 {loginPhone} &nbsp;
-                  <button className="s2-login-change" onClick={() => { setLoginStep('phone'); setLoginOtp(''); setLoginError(''); }}>Change</button>
+                <p className="s2-login-tos">
+                  By continuing, you agree to our{' '}
+                  <span style={{color:'#1E3A5F',fontWeight:600}}>Terms of Service</span> and{' '}
+                  <span style={{color:'#1E3A5F',fontWeight:600}}>Privacy Policy</span>.
                 </p>
-                <input className="s2-login-input s2-otp-input" type="tel" inputMode="numeric" maxLength={6}
-                  placeholder="6-digit OTP"
+              </div>
+            ) : (
+              <div className="s2-login-body">
+                <label className="s2-login-label">Enter OTP</label>
+                <input className="s2-otp-input" type="tel" inputMode="numeric" maxLength={6}
+                  placeholder="• • • • • •"
                   value={loginOtp}
                   onChange={e => { setLoginOtp(e.target.value.replace(/\D/g,'').slice(0,6)); setLoginError(''); }}
-                  onKeyDown={e => e.key === 'Enter' && handleVerifyOtp()}
+                  onKeyDown={e => e.key === 'Enter' && loginOtp.length === 6 && handleVerifyOtp()}
                   autoFocus />
                 {loginError && <p className="s2-login-error">{loginError}</p>}
-                <button className="s2-login-otp-btn" disabled={loginLoading || loginOtp.length !== 6}
+                <button className="s2-login-cta" disabled={loginLoading || loginOtp.length !== 6}
                   onClick={handleVerifyOtp}>
-                  {loginLoading ? 'Verifying…' : 'Verify OTP'}
+                  {loginLoading
+                    ? <><span className="s2-login-spinner" /> Verifying…</>
+                    : 'Verify OTP'}
                 </button>
-                <div className="s2-login-resend">
-                  {otpCountdown > 0
-                    ? <span>Resend OTP in {otpCountdown}s</span>
-                    : <button className="s2-login-change" onClick={() => { setLoginOtp(''); setLoginError(''); handleSendOtp(); }}>Resend OTP</button>
-                  }
+                <div className="s2-login-otp-footer">
+                  {otpCountdown > 0 ? (
+                    <span className="s2-login-countdown">Resend OTP in <strong>{otpCountdown}s</strong></span>
+                  ) : (
+                    <button className="s2-login-resend-btn" onClick={() => { setLoginOtp(''); setLoginError(''); handleSendOtp(); }}>
+                      Resend OTP
+                    </button>
+                  )}
+                  <span className="s2-login-sep">·</span>
+                  <button className="s2-login-change-btn" onClick={() => { setLoginStep('phone'); setLoginOtp(''); setLoginError(''); }}>
+                    Change Number
+                  </button>
                 </div>
-              </>
+              </div>
             )}
           </div>
         </div>
