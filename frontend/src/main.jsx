@@ -1,5 +1,6 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
 import './style.css';
 
@@ -13,6 +14,44 @@ import { getSubdomain, isLoopbackHost } from './utils/getSubdomain.js';
 
 function maxPhotosForPlan(plan) {
   return plan === 'PRO' ? 6 : 2; // STARTER (₹999) → 2, PRO (₹1,699) → 6, FREE defaults to 2
+}
+
+// ── Shop logo / banner upload validation ────────────────────────────────────
+// Mirrors the backend checks in TenantController so users get the same message
+// instantly, before a request even goes out.
+const IMG_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const BANNER_ASPECT = 16 / 5;
+const BANNER_OUTPUT_W = 1600, BANNER_OUTPUT_H = 500;
+const BANNER_MIN_W = 800, BANNER_MIN_H = 250; // half the recommended size — below this it would look blurry
+const BANNER_RATIO_MSG = 'Please upload a banner with a 16:5 aspect ratio. Recommended size: 1600 × 500 px. You can crop your image to fit the required dimensions.';
+const BANNER_LOWRES_MSG = `This image is too small and would look blurry as a banner. Please upload an image at least ${BANNER_MIN_W} × ${BANNER_MIN_H} px (recommended 1600 × 500 px).`;
+
+const LOGO_ASPECT = 1;
+const LOGO_OUTPUT_W = 512, LOGO_OUTPUT_H = 512;
+const LOGO_MIN_W = 256, LOGO_MIN_H = 256;
+const LOGO_RATIO_MSG = 'Please upload a logo with a 1:1 (square) aspect ratio. Recommended size: 512 × 512 px. You can crop your image to fit the required dimensions.';
+const LOGO_LOWRES_MSG = `This image is too small and would look blurry as a logo. Please upload an image at least ${LOGO_MIN_W} × ${LOGO_MIN_H} px (recommended 512 × 512 px).`;
+
+const RASTER_MIME_TYPES = ['image/jpeg', 'image/jpg', 'image/png'];
+
+function readImageDimensions(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight, url });
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read image.')); };
+    img.src = url;
+  });
+}
+
+// Auto-grows a textarea to fit its content (up to maxPx), only scrolling internally beyond that cap.
+function autoGrowTextarea(el, maxPx = 240) {
+  if (!el) return;
+  el.style.height = 'auto';
+  const h = Math.min(el.scrollHeight, maxPx);
+  el.style.height = h + 'px';
+  el.style.overflowY = el.scrollHeight > maxPx ? 'auto' : 'hidden';
 }
 
 // Attach JWT to every axios request
@@ -579,6 +618,243 @@ function SecretInput({ value, onChange, placeholder }) {
         {show ? 'Hide' : 'Show'}
       </button>
     </div>
+  );
+}
+
+// Dependency-free crop modal: drag to reposition, slider to zoom, locked aspect ratio.
+// The visible frame is rendered at a fixed size that always matches the target aspect
+// ratio, so it doubles as an exact live preview of what gets exported on confirm.
+function ImageCropModal({ url, aspect, outputW, outputH, outputMime, ratioMsg, kind, onCancel, onConfirm }) {
+  // Size the frame to fit the current viewport (matches .icm-box's max-width:94vw,
+  // minus its padding) so drag/zoom math always lines up with what's rendered —
+  // computed once at mount rather than tracked live, since resizing mid-crop is rare.
+  const [{ frameW, frameH }] = useState(() => {
+    const capW = kind === 'logo' ? 320 : 460;
+    const available = Math.min(window.innerWidth * 0.94, 520) - 48;
+    const w = Math.max(180, Math.min(capW, available));
+    return { frameW: w, frameH: w / aspect };
+  });
+  const [natural, setNatural] = useState(null); // { w, h }
+  const [scale, setScale] = useState(1);
+  const [minScale, setMinScale] = useState(1);
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const dragRef = useRef(null);
+
+  const clampPos = (p, s, nat) => {
+    if (!nat) return p;
+    const dw = nat.w * s, dh = nat.h * s;
+    const minX = Math.min(0, frameW - dw), minY = Math.min(0, frameH - dh);
+    return { x: Math.min(0, Math.max(minX, p.x)), y: Math.min(0, Math.max(minY, p.y)) };
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      const nat = { w: img.naturalWidth, h: img.naturalHeight };
+      const cover = Math.max(frameW / nat.w, frameH / nat.h);
+      setNatural(nat);
+      setMinScale(cover);
+      setScale(cover);
+      setPos({ x: (frameW - nat.w * cover) / 2, y: (frameH - nat.h * cover) / 2 });
+    };
+    img.src = url;
+    return () => { cancelled = true; };
+  }, [url, frameW, frameH]);
+
+  const onPointerDown = (e) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+    dragRef.current = { startX: e.clientX, startY: e.clientY, origin: pos };
+  };
+  const onPointerMove = (e) => {
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setPos(clampPos({ x: dragRef.current.origin.x + dx, y: dragRef.current.origin.y + dy }, scale, natural));
+  };
+  const endDrag = (e) => {
+    dragRef.current = null;
+    setDragging(false);
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+  };
+
+  const onZoom = (e) => {
+    const next = Number(e.target.value);
+    setScale(next);
+    setPos(p => clampPos(p, next, natural));
+  };
+
+  const confirm = () => {
+    if (!natural) return;
+    setExporting(true);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = outputW;
+      canvas.height = outputH;
+      const ctx = canvas.getContext('2d');
+      const sx = -pos.x / scale, sy = -pos.y / scale;
+      const sw = frameW / scale, sh = frameH / scale;
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outputW, outputH);
+      canvas.toBlob(blob => {
+        setExporting(false);
+        if (blob) onConfirm(blob);
+      }, outputMime, 0.92);
+    };
+    img.src = url;
+  };
+
+  const dw = natural ? natural.w * scale : 0;
+  const dh = natural ? natural.h * scale : 0;
+
+  return (
+    <div className="modal-overlay icm-overlay" onClick={onCancel}>
+      <div className="modal-box icm-box" onClick={e => e.stopPropagation()}>
+        <h3>{kind === 'banner' ? 'Crop your banner' : 'Crop your logo'}</h3>
+        <p className="ss-hint icm-msg">{ratioMsg}</p>
+        {natural ? (
+          <>
+            <div className={`icm-frame${dragging ? ' icm-dragging' : ''}`} style={{ width: frameW, height: frameH }}
+              onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerLeave={endDrag}>
+              <img src={url} draggable={false} alt=""
+                style={{ position: 'absolute', left: pos.x, top: pos.y, width: dw, height: dh, maxWidth: 'none' }} />
+            </div>
+            <div className="icm-zoom-row">
+              <span aria-hidden="true">－</span>
+              <input type="range" aria-label="Zoom" min={minScale} max={minScale * 4}
+                step={Math.max((minScale * 4 - minScale) / 100, 0.0001)} value={scale} onChange={onZoom} />
+              <span aria-hidden="true">＋</span>
+            </div>
+            <p className="icm-caption">Drag to reposition — the frame above is an exact live preview of what will be saved.</p>
+          </>
+        ) : (
+          <div className="icm-loading">Loading image…</div>
+        )}
+        <div className="icm-foot">
+          <button type="button" className="btn-secondary" onClick={onCancel}>Cancel</button>
+          <button type="button" className="btn-primary" onClick={confirm} disabled={!natural || exporting}>
+            {exporting ? 'Processing…' : 'Apply crop'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Small outline icons used beside Shop Settings section headings.
+function SSIcon({ name }) {
+  const p = { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' };
+  switch (name) {
+    case 'branding':
+      return (<svg {...p}><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="M21 15l-5-5L5 21" /></svg>);
+    case 'details':
+      return (<svg {...p}><path d="M3 9l1.2-5h15.6L21 9" /><path d="M4 9v10h16V9" /><path d="M9 19v-5h6v5" /></svg>);
+    case 'bank':
+      return (<svg {...p}><path d="M3 10l9-6 9 6" /><path d="M5 10v9M9 10v9M15 10v9M19 10v9" /><path d="M3 21h18" /></svg>);
+    case 'gst':
+      return (<svg {...p}><path d="M6 2h12v20l-3-2-3 2-3-2-3 2z" /><circle cx="9.5" cy="9" r="1.2" /><circle cx="14.5" cy="14" r="1.2" /><path d="M9 15l6-6" /></svg>);
+    case 'razorpay':
+      return (<svg {...p}><rect x="2" y="5" width="20" height="14" rx="2.5" /><path d="M2 10h20" /><path d="M6 15h4" /></svg>);
+    default:
+      return null;
+  }
+}
+
+// Small outline icons used inside row action menus (edit / print / delete / chevron).
+function RowIcon({ name }) {
+  const p = { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
+  switch (name) {
+    case 'edit':
+      return (<svg {...p}><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>);
+    case 'print':
+      return (<svg {...p}><path d="M6 9V3h12v6" /><rect x="4" y="9" width="16" height="7" rx="1" /><path d="M6 20h12v-5H6z" /></svg>);
+    case 'trash':
+      return (<svg {...p}><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v5M14 11v5" /></svg>);
+    case 'kebab':
+      return (<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg>);
+    case 'chevron':
+      return (<svg {...p}><polyline points="9 6 15 12 9 18" /></svg>);
+    default:
+      return null;
+  }
+}
+
+// Compact "⋮" action menu used on Inventory rows — renders via a portal so it's never
+// clipped by the table's horizontal-scroll wrapper. Flips above the button when there
+// isn't enough room below, re-measuring on scroll/resize so it never drifts off target.
+const ROW_MENU_WIDTH = 200;
+const ROW_MENU_GAP = 6;
+
+function RowActionMenu({ id, openId, setOpenId, items }) {
+  const btnRef = useRef(null);
+  const menuRef = useRef(null);
+  const [pos, setPos] = useState(null);
+  const isOpen = openId === id;
+
+  const computePos = () => {
+    if (!btnRef.current) return;
+    const r = btnRef.current.getBoundingClientRect();
+    const menuH = menuRef.current?.offsetHeight ?? (items.length * 46 + 16);
+    const spaceBelow = window.innerHeight - r.bottom;
+    const spaceAbove = r.top;
+    const placement = (spaceBelow < menuH + ROW_MENU_GAP && spaceAbove > spaceBelow) ? 'up' : 'down';
+    const top = placement === 'up'
+      ? Math.max(8, r.top - menuH - ROW_MENU_GAP)
+      : r.bottom + ROW_MENU_GAP;
+    const left = Math.max(8, Math.min(r.right - ROW_MENU_WIDTH, window.innerWidth - ROW_MENU_WIDTH - 8));
+    setPos({ top, left, placement });
+  };
+
+  const toggle = (e) => {
+    e.stopPropagation();
+    if (isOpen) { setOpenId(null); return; }
+    computePos();
+    setOpenId(id);
+  };
+
+  // Re-measure once the menu has actually mounted (real height, not the estimate),
+  // then keep it pinned to the button through scrolling/resizing, and support Escape.
+  useLayoutEffect(() => {
+    if (isOpen) computePos();
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const reposition = () => computePos();
+    const onKeyDown = (e) => { if (e.key === 'Escape') setOpenId(null); };
+    window.addEventListener('scroll', reposition, true);
+    window.addEventListener('resize', reposition);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('scroll', reposition, true);
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen]);
+
+  return (
+    <>
+      <button type="button" ref={btnRef} className="inv-action-btn" onClick={toggle}
+        aria-label="Row actions" aria-haspopup="menu" aria-expanded={isOpen}>
+        <RowIcon name="kebab" />
+      </button>
+      {isOpen && pos && createPortal(
+        <div ref={menuRef} className={`inv-action-menu inv-action-menu-${pos.placement}`}
+          style={{ top: pos.top, left: pos.left, width: ROW_MENU_WIDTH }} onClick={e => e.stopPropagation()}>
+          {items.map((it, i) => (
+            <button key={i} type="button" className={`inv-action-item inv-action-item--${it.icon}`}
+              onClick={() => { setOpenId(null); it.onClick(); }}>
+              <RowIcon name={it.icon} />{it.label}
+            </button>
+          ))}
+        </div>,
+        document.body
+      )}
+    </>
   );
 }
 
@@ -1465,10 +1741,12 @@ function App() {
   const [lastBillId, setLastBillId] = useState(null);
   const [regeneratingBill, setRegeneratingBill] = useState(false);
   const [scanError, setScanError] = useState('');
+  const [scanLoading, setScanLoading] = useState(false);
   const [billError, setBillError] = useState('');
   const [inventorySearch, setInventorySearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [expandedFamilies, setExpandedFamilies] = useState(new Set());
+  const [invMenuOpen, setInvMenuOpen] = useState(null);
   const barcodeInputRef = useRef(null);
   const [labelModal, setLabelModal] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState(null);
@@ -1535,6 +1813,16 @@ function App() {
   const [shopLogoPreview, setShopLogoPreview] = useState(null);
   const [shopBannerFile, setShopBannerFile] = useState(null);
   const [shopBannerPreview, setShopBannerPreview] = useState(null);
+  const [shopLogoError, setShopLogoError] = useState('');
+  const [shopBannerError, setShopBannerError] = useState('');
+  const [shopImageBusy, setShopImageBusy] = useState(false); // reading dimensions, or crop modal open/exporting
+  const [cropModal, setCropModal] = useState(null); // { kind, file, url, frameW, frameH, outputW, outputH, outputMime, ratioMsg }
+  const addressTaRef = useRef(null);
+
+  // Size the shop-address textarea to its saved content as soon as the modal opens.
+  useEffect(() => {
+    if (shopEditModal) autoGrowTextarea(addressTaRef.current);
+  }, [shopEditModal]);
 
   // ── Rental register (Gosuas tenant only) ──
   const [rentals, setRentals] = useState([]);
@@ -1698,17 +1986,30 @@ function App() {
     }
     setShopEditSaving(true);
     try {
+      // If the server rejects an upload (e.g. it bypassed the client-side crop/
+      // validation), surface that field's error and stop — the shop's existing
+      // saved logo/banner is untouched since tenantInfo is only updated on success.
       if (shopLogoFile) {
-        const fd = new FormData();
-        fd.append('file', shopLogoFile);
-        const res = await axios.post(`${API}/tenant/logo`, fd);
-        setTenantInfo(res.data);
+        try {
+          const fd = new FormData();
+          fd.append('file', shopLogoFile);
+          const res = await axios.post(`${API}/tenant/logo`, fd);
+          setTenantInfo(res.data);
+        } catch (err) {
+          setShopLogoError(err.response?.data?.error || 'Failed to upload logo.');
+          throw err;
+        }
       }
       if (shopBannerFile) {
-        const fd = new FormData();
-        fd.append('file', shopBannerFile);
-        const res = await axios.post(`${API}/tenant/banner`, fd);
-        setTenantInfo(res.data);
+        try {
+          const fd = new FormData();
+          fd.append('file', shopBannerFile);
+          const res = await axios.post(`${API}/tenant/banner`, fd);
+          setTenantInfo(res.data);
+        } catch (err) {
+          setShopBannerError(err.response?.data?.error || 'Failed to upload banner.');
+          throw err;
+        }
       }
       const infoUpdate = {};
       if (shopEditModal?.name?.trim()) infoUpdate.name = shopEditModal.name.trim();
@@ -2322,6 +2623,18 @@ function App() {
       setBarcode('');
       return;
     }
+    // Client-side stock guard so the cashier finds out immediately rather than only after
+    // clicking "Generate Bill". The backend's atomic decrementStock (see BillService) is
+    // still the authoritative, concurrency-safe check at the moment of sale — this is only
+    // an early warning, not a replacement for it.
+    const trackedStock = found.trackStock !== false;
+    const existingQty = cart.find(i => i.barcode === found.barcode)?.quantity || 0;
+    if (trackedStock && existingQty + 1 > (found.stockQty ?? 0)) {
+      const msg = `Only ${found.stockQty ?? 0} unit${(found.stockQty ?? 0) === 1 ? '' : 's'} of "${found.name}" in stock.`;
+      setScanError(msg);
+      showToast(msg, 'error');
+      return;
+    }
     setCart(prev => {
       const existing = prev.find(i => i.barcode === found.barcode);
       if (existing) return prev.map(i => i.barcode === found.barcode ? { ...i, quantity: i.quantity + 1 } : i);
@@ -2332,35 +2645,33 @@ function App() {
   };
 
   const scanBarcode = async () => {
+    // Guard against duplicate submissions from a rapid-fire barcode scanner or
+    // repeated Enter/click while a lookup is already in flight.
+    if (scanLoading) return;
     const input = barcode.trim();
-    if (!input) return;
+    if (!input) {
+      setScanError('Enter a barcode or SKU to scan.');
+      return;
+    }
+    setScanError('');
+    setScanLoading(true);
     try {
-      // Try barcode lookup first
-      const res = await axios.get(`${API}/products/barcode/${input}`);
-      addProductToCart(res.data);
-    } catch {
-      try {
-        // Try SKU lookup
-        const res = await axios.get(`${API}/products/sku/${input}`);
-        addProductToCart(res.data);
-      } catch {
-        // Fallback: search loaded products by exact SKU or base SKU (handles colour variants
-        // where stored SKUs are like "UTC-TS-101-BLU" but user enters base SKU "UTC-TS-101")
-        const inputLower = input.toLowerCase();
-        const matches = products.filter(p =>
-          (p.sku || '').toLowerCase() === inputLower ||
-          baseSkuOf(p.sku).toLowerCase() === inputLower
-        );
-        if (matches.length === 1) {
-          addProductToCart(matches[0]);
-        } else if (matches.length > 1) {
-          setCatalogVariantModal({ canonical: matches[0], variants: matches.sort((a, b) => (a.color || '').localeCompare(b.color || '')) });
-          setBarcode('');
-        } else {
-          setScanError('Product not found for barcode/SKU: ' + input);
-        }
+      // Single unified lookup: resolves a barcode, an exact variant SKU, or a base SKU
+      // shared by multiple colour/size variants (returned as AMBIGUOUS for the picker).
+      const res = await axios.get(`${API}/products/lookup`, { params: { code: input } });
+      const { match, product, variants } = res.data;
+      if (match === 'AMBIGUOUS') {
+        setCatalogVariantModal({ canonical: variants[0], variants });
+        setBarcode('');
+      } else {
+        addProductToCart(product);
       }
+    } catch (err) {
+      setScanError(err.response?.status === 404
+        ? 'Product not found for barcode/SKU: ' + input
+        : 'Could not look up this product. Please check your connection and try again.');
     } finally {
+      setScanLoading(false);
       barcodeInputRef.current?.focus();
     }
   };
@@ -2682,28 +2993,30 @@ function App() {
 
   const PAGE_SIZE = 10;
   const isSearching = inventorySearch.trim().length > 0;
+  const searchQuery = inventorySearch.trim().toLowerCase();
 
-  const filteredProducts = products.filter(p =>
+  const matchesInventorySearch = (p) =>
     !isSearching ||
-    p.name?.toLowerCase().includes(inventorySearch.toLowerCase()) ||
-    p.sku?.toLowerCase().includes(inventorySearch.toLowerCase()) ||
-    p.barcode?.toLowerCase().includes(inventorySearch.toLowerCase()) ||
-    variantLabel(p).toLowerCase().includes(inventorySearch.toLowerCase()) ||
-    p.category?.toLowerCase().includes(inventorySearch.toLowerCase())
-  );
+    p.name?.toLowerCase().includes(searchQuery) ||
+    p.sku?.toLowerCase().includes(searchQuery) ||
+    p.barcode?.toLowerCase().includes(searchQuery) ||
+    variantLabel(p).toLowerCase().includes(searchQuery) ||
+    p.category?.toLowerCase().includes(searchQuery);
 
-  // Group colour-variant siblings (same base SKU + category) into families.
-  // When searching, keep flat so each individual variant is independently visible.
+  const filteredProducts = products.filter(matchesInventorySearch);
+
+  // Group colour-variant siblings (same category + base SKU — the product's "parent" identity,
+  // never the display name) into one family — every product always renders as a single parent
+  // row with its variants nested underneath, search or not.
   const productFamilies = (() => {
-    if (isSearching) return filteredProducts.map(p => ({ isSingle: true, products: [p] }));
     const seen = new Set();
     const result = [];
-    for (const p of filteredProducts) {
+    for (const p of products) {
       if (seen.has(p.id)) continue;
       seen.add(p.id);
       if (p.color) {
         const baseSku = baseSkuOf(p.sku);
-        const siblings = filteredProducts.filter(x =>
+        const siblings = products.filter(x =>
           x.category === p.category && x.color && baseSkuOf(x.sku) === baseSku
         );
         if (siblings.length > 1) {
@@ -2717,10 +3030,19 @@ function App() {
     return result;
   })();
 
-  const totalPages = isSearching ? 1 : Math.ceil(productFamilies.length / PAGE_SIZE);
+  // While searching, only keep families with at least one matching variant — but still show
+  // every variant in that family (not just the one that matched), auto-expanded below.
+  const visibleFamilies = isSearching
+    ? productFamilies.filter(f => f.products.some(matchesInventorySearch))
+    : productFamilies;
+
+  const totalVariantCount = products.length;
+  const uniqueProductCount = productFamilies.length;
+
+  const totalPages = isSearching ? 1 : Math.ceil(visibleFamilies.length / PAGE_SIZE);
   const displayedFamilies = isSearching
-    ? productFamilies
-    : productFamilies.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+    ? visibleFamilies
+    : visibleFamilies.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   const pageNumbers = (() => {
     if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
@@ -2782,7 +3104,7 @@ function App() {
   const avgBill       = totalBills > 0 ? totalRevenue / totalBills : 0;
 
   return (
-    <div className={`app-layout${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`} onClick={() => { showNotif && setShowNotif(false); }}>
+    <div className={`app-layout${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`} onClick={() => { showNotif && setShowNotif(false); invMenuOpen && setInvMenuOpen(null); }}>
 
       {/* Mobile sidebar overlay */}
       {sidebarOpen && <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />}
@@ -2960,10 +3282,11 @@ function App() {
               placeholder="Scan barcode or enter SKU"
               autoFocus
               value={barcode}
+              disabled={scanLoading}
               onChange={e => setBarcode(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && scanBarcode()}
             />
-            <button onClick={scanBarcode}>Add to Cart</button>
+            <button onClick={scanBarcode} disabled={scanLoading}>{scanLoading ? 'Looking up…' : 'Add to Cart'}</button>
           </div>
           {scanError && <p className="error-msg">{scanError}</p>}
 
@@ -3139,11 +3462,40 @@ function App() {
               addProductToCart(p);
             }
           };
+          // Collapse colour-variant siblings (same category + base SKU) into one card —
+          // same grouping convention as the Inventory table — so a product with
+          // Blue/Black/White variants shows once, not three times. Choosing the colour
+          // happens via the existing variant picker (handleCatalogAdd above).
+          const catalogFamilies = (() => {
+            const seen = new Set();
+            const result = [];
+            for (const p of catalogProducts) {
+              if (seen.has(p.id)) continue;
+              seen.add(p.id);
+              if (p.color) {
+                const base = baseSkuOf(p.sku);
+                const siblings = catalogProducts.filter(x => x.category === p.category && x.color && baseSkuOf(x.sku) === base);
+                if (siblings.length > 1) {
+                  siblings.forEach(s => seen.add(s.id));
+                  result.push([...siblings].sort((a, b) => {
+                    // Prefer an in-stock sibling as the card's representative so the merged
+                    // card isn't wrongly shown/disabled as sold-out when other colours aren't.
+                    const aOos = (a.stockQty ?? 0) <= 0, bOos = (b.stockQty ?? 0) <= 0;
+                    if (aOos !== bOos) return aOos ? 1 : -1;
+                    return (a.color || '').localeCompare(b.color || '');
+                  })[0]);
+                  continue;
+                }
+              }
+              result.push(p);
+            }
+            return result;
+          })();
           return (
           <section style={{marginTop:24,paddingTop:20,borderTop:'1.5px solid #e5e7eb'}}>
             <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12,flexWrap:'wrap',gap:8}}>
               <h2 style={{margin:0,fontSize:16,fontWeight:700}}>🛍 Quick Billing – Products</h2>
-              <span style={{fontSize:12,color:'#6b7280'}}>{catalogProducts.length} product{catalogProducts.length !== 1 ? 's' : ''}</span>
+              <span style={{fontSize:12,color:'#6b7280'}}>{catalogFamilies.length} product{catalogFamilies.length !== 1 ? 's' : ''}</span>
             </div>
             {/* Filters */}
             <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:14,alignItems:'center'}}>
@@ -3178,7 +3530,7 @@ function App() {
               </div>
             ) : (
               <div className="catalog-grid">
-                {catalogProducts.map(p => {
+                {catalogFamilies.map(p => {
                   const imgUrl = firstImgUrl(p);
                   const outOfStock = p.trackStock !== false && (p.stockQty ?? 0) <= 0;
                   const vLabel = variantLabel(p);
@@ -3584,136 +3936,6 @@ function App() {
           </div>
         )}
 
-          <section className="inventory-section">
-            <div className="inventory-header">
-              <h2>Inventory</h2>
-              <input className="search-input" placeholder="Search by name, SKU, colour or barcode..."
-                value={inventorySearch} onChange={e => setInventorySearch(e.target.value)} />
-              <button className="export-csv-btn" onClick={() => exportToCsv('inventory.csv', filteredProducts, [
-                { label: 'Name', key: 'name' },
-                { label: 'Category', key: 'category' },
-                { label: 'Variant', key: r => variantLabel(r) },
-                { label: 'SKU', key: 'sku' },
-                { label: 'Barcode', key: 'barcode' },
-                { label: 'Stock', key: 'stockQty' },
-                { label: 'Price', key: 'sellingPrice' },
-              ])}>⬇ Export CSV</button>
-            </div>
-            <div className="table-meta">
-              {isSearching
-                ? `${filteredProducts.length} result${filteredProducts.length !== 1 ? 's' : ''} found`
-                : `Showing ${productFamilies.length === 0 ? 0 : (currentPage-1)*PAGE_SIZE+1}–${Math.min(currentPage*PAGE_SIZE, productFamilies.length)} of ${productFamilies.length}${productFamilies.length !== filteredProducts.length ? ` entries (${filteredProducts.length} variants total)` : ' products'}`}
-            </div>
-            <div className="table-scroll-wrap">
-            <table>
-              <thead>
-                <tr><th>Name</th><th>Category</th><th>Variants</th><th>SKU</th><th>Barcode</th><th>Stock</th><th>Price</th><th>Barcode Image</th><th>Label</th><th>Edit</th><th>Delete</th></tr>
-              </thead>
-              <tbody>
-                {displayedFamilies.length === 0 && (
-                  <tr><td colSpan={11} style={{textAlign:'center',color:'#888',padding:'16px'}}>No products found</td></tr>
-                )}
-                {displayedFamilies.map(family => {
-                  if (family.isSingle) {
-                    const p = family.products[0];
-                    const isLow = (p.stockQty ?? 0) < 5;
-                    const isOut = p.stockQty === 0;
-                    return (
-                      <tr key={p.id} className={isOut ? 'row-critical' : isLow ? 'row-warning' : ''}>
-                        <td>{p.name}</td><td>{p.category}{p.subcategory ? <div style={{fontSize:'11px',color:'#888'}}>{p.subcategory}</div> : ''}</td>
-                        <td>{variantLabel(p) || '—'}</td>
-                        <td>{p.sku}</td><td>{p.barcode}</td>
-                        <td><span className={isOut ? 'stock-out' : isLow ? 'stock-low' : ''}>{isOut ? '⚠ OUT' : p.stockQty}</span></td>
-                        <td>{p.productType === 'RENTAL' ? `Dep ₹${p.depositAmount ?? 0} + Rent ₹${p.rentAmount ?? 0}` : `₹${p.sellingPrice}`}</td>
-                        <td><img src={`${API}/barcodes/${p.barcode}`} alt={p.barcode} /></td>
-                        <td><button className="label-btn" onClick={() => setLabelModal({product:p, stickerType:'two-row', qty:1})}>🏷 Print</button></td>
-                        <td><button className="edit-btn" onClick={() => openEdit(p)}>✏ Edit</button></td>
-                        <td><button className="delete-btn" onClick={() => { if(window.confirm(`Delete "${p.name}"?`)) axios.delete(`${API}/products/${p.id}`).then(() => { loadProducts(); showToast('Product deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete product.', 'error')); }}>🗑 Delete</button></td>
-                      </tr>
-                    );
-                  }
-                  // Multi-colour variant family — grouped row with expandable sub-rows
-                  const rep = family.products[0];
-                  const famKey = `${rep.category ?? ''}|${baseSkuOf(rep.sku)}`;
-                  const isExpanded = expandedFamilies.has(famKey);
-                  const totalStock = family.products.reduce((s, v) => s + (v.stockQty ?? 0), 0);
-                  const isFamLow = totalStock < 5;
-                  const isFamOut = totalStock === 0;
-                  const toggleFamily = () => setExpandedFamilies(prev => {
-                    const n = new Set(prev);
-                    n.has(famKey) ? n.delete(famKey) : n.add(famKey);
-                    return n;
-                  });
-                  return (
-                    <React.Fragment key={famKey}>
-                      {/* Family summary row */}
-                      <tr className={isFamOut ? 'row-critical' : isFamLow ? 'row-warning' : ''} style={{background:'#f0f4ff'}}>
-                        <td style={{fontWeight:600}}>{rep.name}</td>
-                        <td>{rep.category}</td>
-                        <td>
-                          <div style={{display:'flex',flexWrap:'wrap',gap:4,alignItems:'center'}}>
-                            {family.products.map(v => (
-                              <span key={v.id} title={v.color} style={{display:'inline-flex',alignItems:'center',gap:3,background:'#fff',border:'1px solid #e2e8f0',borderRadius:12,padding:'2px 7px',fontSize:11,fontWeight:600,whiteSpace:'nowrap'}}>
-                                <span style={{width:8,height:8,borderRadius:'50%',background:COLOR_CSS[v.color]||'#ccc',display:'inline-block',border:'1px solid #ccc',flexShrink:0}}></span>
-                                {v.color}
-                              </span>
-                            ))}
-                          </div>
-                        </td>
-                        <td style={{color:'#64748b',fontSize:12}}>{baseSkuOf(rep.sku)}</td>
-                        <td style={{color:'#9ca3af',fontSize:12}}>—</td>
-                        <td><span className={isFamOut ? 'stock-out' : isFamLow ? 'stock-low' : ''}>{isFamOut ? '⚠ OUT' : totalStock} total</span></td>
-                        <td>₹{rep.sellingPrice}</td>
-                        <td style={{color:'#9ca3af'}}>—</td>
-                        <td><button className="label-btn" onClick={() => setCatalogVariantModal({ canonical: rep, variants: family.products })}>🏷 Print</button></td>
-                        <td>
-                          <button className="edit-btn" onClick={toggleFamily} style={{minWidth:80}}>
-                            {isExpanded ? '▾' : '▸'} {family.products.length} colours
-                          </button>
-                        </td>
-                        <td><button className="delete-btn" onClick={() => { if(window.confirm(`Delete all ${family.products.length} colour variants of "${rep.name}"?`)) Promise.all(family.products.map(v => axios.delete(`${API}/products/${v.id}`))).then(() => { loadProducts(); showToast('All variants deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete.', 'error')); }}>🗑 All</button></td>
-                      </tr>
-                      {/* Expanded variant sub-rows */}
-                      {isExpanded && family.products.map(v => {
-                        const isLowV = (v.stockQty ?? 0) < 5;
-                        const isOutV = v.stockQty === 0;
-                        return (
-                          <tr key={v.id} className={isOutV ? 'row-critical' : isLowV ? 'row-warning' : ''} style={{background:'#fafbff'}}>
-                            <td style={{paddingLeft:20,fontSize:13}}>
-                              <span style={{width:10,height:10,borderRadius:'50%',background:COLOR_CSS[v.color]||'#ccc',display:'inline-block',border:'1px solid #ccc',marginRight:6,verticalAlign:'middle',flexShrink:0}}></span>
-                              {v.color}
-                            </td>
-                            <td></td>
-                            <td style={{fontSize:12,color:'#6b7280'}}>{variantLabel(v) || '—'}</td>
-                            <td style={{fontSize:12}}>{v.sku}</td>
-                            <td style={{fontSize:12}}>{v.barcode}</td>
-                            <td><span className={isOutV ? 'stock-out' : isLowV ? 'stock-low' : ''}>{isOutV ? '⚠ OUT' : v.stockQty}</span></td>
-                            <td>₹{v.sellingPrice}</td>
-                            <td><img src={`${API}/barcodes/${v.barcode}`} alt={v.barcode} /></td>
-                            <td><button className="label-btn" onClick={() => setLabelModal({product:v, stickerType:'two-row', qty:1})}>🏷 Print</button></td>
-                            <td><button className="edit-btn" onClick={() => openEdit(v)}>✏ Edit</button></td>
-                            <td><button className="delete-btn" onClick={() => { if(window.confirm(`Delete "${v.name}" (${v.color})?`)) axios.delete(`${API}/products/${v.id}`).then(() => { loadProducts(); showToast('Variant deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete.', 'error')); }}>🗑</button></td>
-                          </tr>
-                        );
-                      })}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-            </div>{/* end table-scroll-wrap */}
-            {!isSearching && totalPages > 1 && (
-              <div className="pagination">
-                <button className="pg-btn" onClick={() => setCurrentPage(p=>Math.max(1,p-1))} disabled={currentPage===1}>‹ Prev</button>
-                {pageNumbers.map((pg, i) => pg==='…'
-                  ? <span key={`e${i}`} className="pg-ellipsis">…</span>
-                  : <button key={pg} className={`pg-btn ${pg===currentPage?'pg-active':''}`} onClick={() => setCurrentPage(pg)}>{pg}</button>
-                )}
-                <button className="pg-btn" onClick={() => setCurrentPage(p=>Math.min(totalPages,p+1))} disabled={currentPage===totalPages}>Next ›</button>
-              </div>
-            )}
-          </section>
-
           {/* ── Digital PDF Products ── */}
           {digitalProducts.length > 0 && (
             <section style={{marginTop:0}}>
@@ -3738,6 +3960,170 @@ function App() {
           )}
         </div>{/* end pos-left */}
         </div>{/* end pos-layout */}
+
+          <section className="inventory-section">
+            <div className="inventory-header">
+              <h2>Inventory</h2>
+              <input className="search-input" placeholder="Search by name, SKU, colour or barcode..."
+                value={inventorySearch} onChange={e => setInventorySearch(e.target.value)} />
+              <button className="export-csv-btn" onClick={() => exportToCsv('inventory.csv', filteredProducts, [
+                { label: 'Name', key: 'name' },
+                { label: 'Category', key: 'category' },
+                { label: 'Variant', key: r => variantLabel(r) },
+                { label: 'SKU', key: 'sku' },
+                { label: 'Barcode', key: 'barcode' },
+                { label: 'Stock', key: 'stockQty' },
+                { label: 'Price', key: 'sellingPrice' },
+              ])}>⬇ Export CSV</button>
+            </div>
+            <div className="table-meta">
+              <b>{uniqueProductCount}</b> product{uniqueProductCount !== 1 ? 's' : ''} · <b>{totalVariantCount}</b> variant{totalVariantCount !== 1 ? 's' : ''} total
+              <span className="inv-meta-sep">—</span>
+              {isSearching
+                ? `${visibleFamilies.length} matching product${visibleFamilies.length !== 1 ? 's' : ''} found`
+                : `Showing ${visibleFamilies.length === 0 ? 0 : (currentPage-1)*PAGE_SIZE+1}–${Math.min(currentPage*PAGE_SIZE, visibleFamilies.length)} of ${visibleFamilies.length} products`}
+            </div>
+            <div className="table-scroll-wrap">
+            <table className="inv-table">
+              <thead>
+                <tr>
+                  <th>SKU / Product Code</th><th>Name</th><th>Category</th><th>Variants</th>
+                  <th className="inv-barcode-col">Barcode</th><th className="inv-stock-col">Stock</th>
+                  <th className="inv-price-col">Price</th><th className="inv-action-col">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {displayedFamilies.length === 0 && (
+                  <tr><td colSpan={8} style={{textAlign:'center',color:'#888',padding:'16px'}}>No products found</td></tr>
+                )}
+                {displayedFamilies.map((family, familyIdx) => {
+                  if (family.isSingle) {
+                    const p = family.products[0];
+                    const isLow = (p.stockQty ?? 0) < 5;
+                    const isOut = p.stockQty === 0;
+                    return (
+                      <tr key={p.id} className={`inv-row${familyIdx % 2 === 1 ? ' inv-row-alt' : ''} ${isOut ? 'row-critical' : isLow ? 'row-warning' : ''}`}>
+                        <td className="inv-sku">{p.sku}</td>
+                        <td className="inv-name-cell">{p.name}</td>
+                        <td className="inv-cat">{p.category}{p.subcategory ? <div className="inv-subcat">{p.subcategory}</div> : ''}</td>
+                        <td className="inv-var">{variantLabel(p) || '—'}</td>
+                        <td className="inv-barcode-cell">
+                          <div className="inv-barcode-wrap">
+                            <img className="inv-barcode-img" src={`${API}/barcodes/${p.barcode}`} alt={p.barcode} />
+                            <span className="inv-barcode-num">{p.barcode}</span>
+                          </div>
+                        </td>
+                        <td className="inv-stock-cell"><span className={isOut ? 'stock-out' : isLow ? 'stock-low' : ''}>{isOut ? 'OUT OF STOCK' : p.stockQty}</span></td>
+                        <td className="inv-price-cell">{p.productType === 'RENTAL' ? `Dep ₹${p.depositAmount ?? 0} + Rent ₹${p.rentAmount ?? 0}` : `₹${p.sellingPrice}`}</td>
+                        <td className="inv-action-cell">
+                          <RowActionMenu id={`p-${p.id}`} openId={invMenuOpen} setOpenId={setInvMenuOpen} items={[
+                            { icon: 'edit', label: 'Edit Product', onClick: () => openEdit(p) },
+                            { icon: 'print', label: 'Print Label', onClick: () => setLabelModal({product:p, stickerType:'two-row', qty:1}) },
+                            { icon: 'trash', label: 'Delete Product', onClick: () => { if(window.confirm(`Delete "${p.name}"?`)) axios.delete(`${API}/products/${p.id}`).then(() => { loadProducts(); showToast('Product deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete product.', 'error')); } },
+                          ]} />
+                        </td>
+                      </tr>
+                    );
+                  }
+                  // Multi-colour variant family — one parent row grouped by category + base SKU
+                  // (the product's parent identity, never its display name), expandable below.
+                  const rep = family.products[0];
+                  const famKey = `${rep.category ?? ''}|${baseSkuOf(rep.sku)}`;
+                  const isExpanded = expandedFamilies.has(famKey) || isSearching;
+                  const totalStock = family.products.reduce((s, v) => s + (v.stockQty ?? 0), 0);
+                  const isFamLow = totalStock < 5;
+                  const isFamOut = totalStock === 0;
+                  const famPrices = family.products.map(v => Number(v.sellingPrice) || 0);
+                  const famMinPrice = Math.min(...famPrices);
+                  const famMaxPrice = Math.max(...famPrices);
+                  const toggleFamily = () => setExpandedFamilies(prev => {
+                    const n = new Set(prev);
+                    n.has(famKey) ? n.delete(famKey) : n.add(famKey);
+                    return n;
+                  });
+                  return (
+                    <React.Fragment key={famKey}>
+                      {/* Parent product row */}
+                      <tr className={`inv-row inv-fam-row${familyIdx % 2 === 1 ? ' inv-row-alt' : ''} ${isFamOut ? 'row-critical' : isFamLow ? 'row-warning' : ''}`}>
+                        <td className="inv-sku">{baseSkuOf(rep.sku)}</td>
+                        <td className="inv-name-cell">
+                          <button type="button" className="inv-name-toggle" onClick={toggleFamily} aria-expanded={isExpanded}
+                            title={isExpanded ? 'Collapse colour variants' : 'Expand colour variants'}>
+                            <span className={`inv-chevron${isExpanded ? ' open' : ''}`}><RowIcon name="chevron" /></span>
+                            {rep.name}
+                          </button>
+                        </td>
+                        <td className="inv-cat">{rep.category}</td>
+                        <td className="inv-var">
+                          <div className="inv-swatch-row">
+                            {family.products.map(v => (
+                              <span key={v.id} title={v.color} style={{display:'inline-flex',alignItems:'center',gap:3,background:'#fff',border:'1px solid #e2e8f0',borderRadius:12,padding:'2px 7px',fontSize:11,fontWeight:600,whiteSpace:'nowrap'}}>
+                                <span style={{width:8,height:8,borderRadius:'50%',background:COLOR_CSS[v.color]||'#ccc',display:'inline-block',border:'1px solid #ccc',flexShrink:0}}></span>
+                                {v.color}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="inv-var-count">{family.products.length} variants</div>
+                        </td>
+                        <td className="inv-barcode-cell" style={{color:'#9ca3af'}}>—</td>
+                        <td className="inv-stock-cell"><span className={isFamOut ? 'stock-out' : isFamLow ? 'stock-low' : ''}>{isFamOut ? 'OUT OF STOCK' : `${totalStock} total`}</span></td>
+                        <td className="inv-price-cell">{famMinPrice === famMaxPrice ? `₹${famMinPrice}` : `₹${famMinPrice} – ₹${famMaxPrice}`}</td>
+                        <td className="inv-action-cell">
+                          <RowActionMenu id={`f-${famKey}`} openId={invMenuOpen} setOpenId={setInvMenuOpen} items={[
+                            { icon: 'print', label: 'Print Label', onClick: () => setCatalogVariantModal({ canonical: rep, variants: family.products }) },
+                            { icon: 'trash', label: 'Delete All Variants', onClick: () => { if(window.confirm(`Delete all ${family.products.length} colour variants of "${rep.name}"?`)) Promise.all(family.products.map(v => axios.delete(`${API}/products/${v.id}`))).then(() => { loadProducts(); showToast('All variants deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete.', 'error')); } },
+                          ]} />
+                        </td>
+                      </tr>
+                      {/* Expanded variant child rows — one per colour, no limit */}
+                      {isExpanded && family.products.map(v => {
+                        const isLowV = (v.stockQty ?? 0) < 5;
+                        const isOutV = v.stockQty === 0;
+                        return (
+                          <tr key={v.id} className={`inv-row inv-subrow inv-row-anim${familyIdx % 2 === 1 ? ' inv-row-alt' : ''} ${isOutV ? 'row-critical' : isLowV ? 'row-warning' : ''}`}>
+                            <td className="inv-sku">{v.sku}</td>
+                            <td className="inv-name-cell inv-subcell">{v.name}</td>
+                            <td className="inv-cat inv-subcell">{v.category}</td>
+                            <td className="inv-var">
+                              <span style={{width:9,height:9,borderRadius:'50%',background:COLOR_CSS[v.color]||'#ccc',display:'inline-block',border:'1px solid #ccc',marginRight:6,verticalAlign:'middle',flexShrink:0}}></span>
+                              {variantLabel(v) || '—'}
+                            </td>
+                            <td className="inv-barcode-cell">
+                              <div className="inv-barcode-wrap">
+                                <img className="inv-barcode-img" src={`${API}/barcodes/${v.barcode}`} alt={v.barcode} />
+                                <span className="inv-barcode-num">{v.barcode}</span>
+                              </div>
+                            </td>
+                            <td className="inv-stock-cell"><span className={isOutV ? 'stock-out' : isLowV ? 'stock-low' : ''}>{isOutV ? 'OUT OF STOCK' : v.stockQty}</span></td>
+                            <td className="inv-price-cell">₹{v.sellingPrice}</td>
+                            <td className="inv-action-cell">
+                              <RowActionMenu id={`v-${v.id}`} openId={invMenuOpen} setOpenId={setInvMenuOpen} items={[
+                                { icon: 'edit', label: 'Edit Product', onClick: () => openEdit(v) },
+                                { icon: 'print', label: 'Print Label', onClick: () => setLabelModal({product:v, stickerType:'two-row', qty:1}) },
+                                { icon: 'trash', label: 'Delete Product', onClick: () => { if(window.confirm(`Delete "${v.name}" (${v.color})?`)) axios.delete(`${API}/products/${v.id}`).then(() => { loadProducts(); showToast('Variant deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete.', 'error')); } },
+                              ]} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+            </div>{/* end table-scroll-wrap */}
+            {!isSearching && totalPages > 1 && (
+              <div className="pagination">
+                <button className="pg-btn" onClick={() => setCurrentPage(p=>Math.max(1,p-1))} disabled={currentPage===1}>‹ Prev</button>
+                {pageNumbers.map((pg, i) => pg==='…'
+                  ? <span key={`e${i}`} className="pg-ellipsis">…</span>
+                  : <button key={pg} className={`pg-btn ${pg===currentPage?'pg-active':''}`} onClick={() => setCurrentPage(pg)}>{pg}</button>
+                )}
+                <button className="pg-btn" onClick={() => setCurrentPage(p=>Math.min(totalPages,p+1))} disabled={currentPage===totalPages}>Next ›</button>
+              </div>
+            )}
+          </section>
+
         </div>}{/* end home page */}
 
         {/* ── REPORTS PAGE ── */}
@@ -6754,7 +7140,101 @@ function App() {
       {/* ── Shop Settings Modal ── */}
       {shopEditModal && (() => {
         const bannerSrc = tenantInfo?.bannerUrl ? `${BACKEND}${tenantInfo.bannerUrl}` : null;
-        const closeModal = () => { setShopEditModal(null); setShopLogoFile(null); setShopLogoPreview(null); setShopBannerFile(null); setShopBannerPreview(null); };
+        const closeModal = () => {
+          setShopEditModal(null);
+          setShopLogoFile(null); setShopLogoPreview(null); setShopLogoError('');
+          setShopBannerFile(null); setShopBannerPreview(null); setShopBannerError('');
+          if (cropModal) URL.revokeObjectURL(cropModal.url);
+          setCropModal(null);
+        };
+
+        const onPickLogo = async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f) return;
+          setShopLogoError('');
+          const isSvg = f.type === 'image/svg+xml' || /\.svg$/i.test(f.name || '');
+          if (!isSvg && !RASTER_MIME_TYPES.includes(f.type)) {
+            setShopLogoError('Unsupported file format. Please upload a PNG, JPG, JPEG or SVG image.');
+            return;
+          }
+          if (f.size > IMG_MAX_BYTES) {
+            setShopLogoError('File is too large. Maximum allowed size is 10 MB.');
+            return;
+          }
+          setShopImageBusy(true);
+          try {
+            if (isSvg) {
+              const text = await f.text();
+              const lower = text.toLowerCase();
+              if (!lower.includes('<svg')) {
+                setShopLogoError('This SVG file could not be verified. Please upload a valid SVG, PNG or JPG.');
+                return;
+              }
+              if (lower.includes('<script') || lower.includes('javascript:') || lower.includes('<foreignobject') || /\son\w+\s*=/.test(lower)) {
+                setShopLogoError('This SVG contains unsupported content. Please upload a plain SVG, PNG or JPG.');
+                return;
+              }
+              setShopLogoFile(f);
+              setShopLogoPreview(URL.createObjectURL(f));
+              return;
+            }
+            const { width, height, url } = await readImageDimensions(f);
+            if (width < LOGO_MIN_W || height < LOGO_MIN_H) {
+              setShopLogoError(LOGO_LOWRES_MSG);
+              URL.revokeObjectURL(url);
+              return;
+            }
+            setCropModal({ kind: 'logo', url, aspect: LOGO_ASPECT, outputW: LOGO_OUTPUT_W, outputH: LOGO_OUTPUT_H, outputMime: 'image/png', ratioMsg: LOGO_RATIO_MSG });
+          } catch {
+            setShopLogoError('Could not read this image. Please try a different file.');
+          } finally {
+            setShopImageBusy(false);
+          }
+        };
+
+        const onPickBanner = async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f) return;
+          setShopBannerError('');
+          if (!RASTER_MIME_TYPES.includes(f.type)) {
+            setShopBannerError('Unsupported file format. Please upload a JPG, JPEG or PNG image.');
+            return;
+          }
+          if (f.size > IMG_MAX_BYTES) {
+            setShopBannerError('File is too large. Maximum allowed size is 10 MB.');
+            return;
+          }
+          setShopImageBusy(true);
+          try {
+            const { width, height, url } = await readImageDimensions(f);
+            if (width < BANNER_MIN_W || height < BANNER_MIN_H) {
+              setShopBannerError(BANNER_LOWRES_MSG);
+              URL.revokeObjectURL(url);
+              return;
+            }
+            setCropModal({ kind: 'banner', url, aspect: BANNER_ASPECT, outputW: BANNER_OUTPUT_W, outputH: BANNER_OUTPUT_H, outputMime: 'image/jpeg', ratioMsg: BANNER_RATIO_MSG });
+          } catch {
+            setShopBannerError('Could not read this image. Please try a different file.');
+          } finally {
+            setShopImageBusy(false);
+          }
+        };
+
+        const onCropConfirm = (blob) => {
+          const ext = cropModal.outputMime === 'image/png' ? 'png' : 'jpg';
+          const namedFile = new File([blob], `${cropModal.kind}-cropped.${ext}`, { type: cropModal.outputMime });
+          const previewUrl = URL.createObjectURL(blob);
+          if (cropModal.kind === 'banner') {
+            setShopBannerFile(namedFile); setShopBannerPreview(previewUrl); setShopBannerError('');
+          } else {
+            setShopLogoFile(namedFile); setShopLogoPreview(previewUrl); setShopLogoError('');
+          }
+          URL.revokeObjectURL(cropModal.url);
+          setCropModal(null);
+        };
+        const onCropCancel = () => { URL.revokeObjectURL(cropModal.url); setCropModal(null); };
         return (
         <div className="modal-overlay" onClick={closeModal}>
           <div className="modal-box shop-settings-box ss-box" role="dialog" aria-label="Shop Settings" onClick={e => e.stopPropagation()}>
@@ -6768,28 +7248,27 @@ function App() {
 
             <div className="ss-body">
               {/* ── Shop branding ── */}
-              <section className="ss-sec">
+              <section className="ss-sec ss-sec--branding">
                 <div className="ss-sec-head">
-                  <h4>Shop Branding</h4>
-                  <p>Your logo and banner appear on your storefront and login page.</p>
+                  <span className="ss-sec-icon"><SSIcon name="branding" /></span>
+                  <div>
+                    <h4>Shop Branding</h4>
+                    <p>Your logo and banner appear on your storefront and login page.</p>
+                  </div>
                 </div>
                 <div className="ss-media">
-                  <div className="ss-field">
+                  <div className="ss-field ss-media-logo">
                     <span className="ss-label">Shop logo</span>
                     <div className="ss-logo-box"><img src={shopLogoPreview || logoSrc} alt="Shop logo" /></div>
                     <label className="ss-btn-up">
                       {shopLogoPreview || shopLogoFile ? 'Change logo' : 'Choose logo'}
-                      <input type="file" accept="image/*" style={{display:'none'}} onChange={e => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        setShopLogoFile(f);
-                        setShopLogoPreview(URL.createObjectURL(f));
-                      }} />
+                      <input type="file" accept="image/png,image/jpeg,image/jpg,image/svg+xml" style={{display:'none'}} onChange={onPickLogo} />
                     </label>
                     <span className="ss-hint"><b>512 × 512 px</b> · square (1:1) · PNG, JPG or SVG · up to 10 MB</span>
+                    {shopLogoError && <span className="ss-err">{shopLogoError}</span>}
                   </div>
 
-                  <div className="ss-field">
+                  <div className="ss-field ss-media-banner">
                     <span className="ss-label">Store banner</span>
                     <div className={`ss-banner-box${(shopBannerPreview || bannerSrc) ? '' : ' empty'}`}>
                       {(shopBannerPreview || bannerSrc)
@@ -6799,23 +7278,22 @@ function App() {
                     </div>
                     <label className="ss-btn-up">
                       {(shopBannerPreview || bannerSrc) ? 'Change banner' : 'Upload banner'}
-                      <input type="file" accept="image/*" style={{display:'none'}} onChange={e => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        setShopBannerFile(f);
-                        setShopBannerPreview(URL.createObjectURL(f));
-                      }} />
+                      <input type="file" accept="image/png,image/jpeg,image/jpg" style={{display:'none'}} onChange={onPickBanner} />
                     </label>
                     <span className="ss-hint"><b>1600 × 500 px</b> · wide (16:5) · PNG or JPG · up to 10 MB. Keep key content centred — edges may be cropped on small screens.</span>
+                    {shopBannerError && <span className="ss-err">{shopBannerError}</span>}
                   </div>
                 </div>
               </section>
 
               {/* ── Shop details ── */}
-              <section className="ss-sec">
+              <section className="ss-sec ss-sec--details">
                 <div className="ss-sec-head">
-                  <h4>Shop Details</h4>
-                  <p>Basic information customers and shipping labels use.</p>
+                  <span className="ss-sec-icon"><SSIcon name="details" /></span>
+                  <div>
+                    <h4>Shop Details</h4>
+                    <p>Basic information customers and shipping labels use.</p>
+                  </div>
                 </div>
                 <div className="ss-grid">
                   <div className="ss-field">
@@ -6832,19 +7310,22 @@ function App() {
                   </div>
                   <div className="ss-field ss-full">
                     <label className="ss-label">Shop address</label>
-                    <textarea value={shopEditModal.address || ''} onChange={e => setShopEditModal(m => ({...m, address: e.target.value}))}
-                      rows={3} placeholder={'e.g.\n12 MG Road, Indiranagar\nBengaluru, Karnataka - 560038\nPhone: 9876543210'}
-                      style={{resize:'vertical'}} />
-                    <span className="ss-hint">Printed on shipping labels.</span>
+                    <textarea ref={addressTaRef} className="ss-address-ta" value={shopEditModal.address || ''}
+                      onChange={e => { setShopEditModal(m => ({...m, address: e.target.value})); autoGrowTextarea(e.target); }}
+                      rows={1} placeholder="Enter your complete shop address" />
+                    <span className="ss-hint">Include building name, street, locality, city, state and PIN code. This address will appear on shipping labels.</span>
                   </div>
                 </div>
               </section>
 
               {/* ── Bank details ── */}
-              <section className="ss-sec">
+              <section className="ss-sec ss-sec--bank">
                 <div className="ss-sec-head">
-                  <h4>Bank Details</h4>
-                  <p>Used for payouts.</p>
+                  <span className="ss-sec-icon"><SSIcon name="bank" /></span>
+                  <div>
+                    <h4>Bank Details</h4>
+                    <p>Used for payouts.</p>
+                  </div>
                 </div>
                 <div className="ss-grid">
                   <div className="ss-field">
@@ -6878,15 +7359,18 @@ function App() {
               </section>
 
               {/* ── Razorpay — customer payments settle straight to the shop's own account, not ours ── */}
-              <section className="ss-sec">
+              <section className="ss-sec ss-sec--razorpay">
                 <div className="ss-sec-head ss-sec-head-row">
-                  <div>
-                    <h4 style={{display:'flex',alignItems:'center',gap:8}}>
-                      Razorpay Payments
-                      <button type="button" className={`ss-info${rzpHelpOpen ? ' on' : ''}`} onClick={() => setRzpHelpOpen(v => !v)}
-                        title="How do I connect Razorpay?" aria-label="How do I connect Razorpay?">i</button>
-                    </h4>
-                    <p>Connect your own Razorpay account so customer payments go straight to you.</p>
+                  <div className="ss-sec-head-main">
+                    <span className="ss-sec-icon"><SSIcon name="razorpay" /></span>
+                    <div>
+                      <h4>
+                        Razorpay Payments
+                        <button type="button" className={`ss-info${rzpHelpOpen ? ' on' : ''}`} onClick={() => setRzpHelpOpen(v => !v)}
+                          title="How do I connect Razorpay?" aria-label="How do I connect Razorpay?">i</button>
+                      </h4>
+                      <p>Connect your own Razorpay account so customer payments go straight to you.</p>
+                    </div>
                   </div>
                   <span className={`ss-status ${tenantInfo?.razorpayMerchantConnected ? 'ok' : 'warn'}`}>
                     <i className="ss-dot" />
@@ -6929,10 +7413,13 @@ function App() {
               </section>
 
               {/* ── GST ── */}
-              <section className="ss-sec">
+              <section className="ss-sec ss-sec--gst">
                 <div className="ss-sec-head">
-                  <h4>GST Settings</h4>
-                  <p>Set the applicable GST rate per product in the Products page.</p>
+                  <span className="ss-sec-icon"><SSIcon name="gst" /></span>
+                  <div>
+                    <h4>GST Settings</h4>
+                    <p>Set the applicable GST rate per product in the Products page.</p>
+                  </div>
                 </div>
                 <label className="ss-toggle-row">
                   <span>
@@ -6966,11 +7453,20 @@ function App() {
 
             <div className="ss-foot">
               <button className="btn-secondary ss-cancel" onClick={closeModal}>Cancel</button>
-              <button className="btn-primary ss-save" onClick={saveShopSettings} disabled={shopEditSaving}>
-                {shopEditSaving ? 'Saving…' : 'Save changes'}
+              <button className="btn-primary ss-save" onClick={saveShopSettings}
+                disabled={shopEditSaving || shopImageBusy || !!cropModal || !!shopLogoError || !!shopBannerError}>
+                {shopEditSaving ? 'Saving…' : shopImageBusy ? 'Processing image…' : 'Save changes'}
               </button>
             </div>
           </div>
+          {cropModal && (
+            <ImageCropModal
+              url={cropModal.url} kind={cropModal.kind} aspect={cropModal.aspect}
+              outputW={cropModal.outputW} outputH={cropModal.outputH}
+              outputMime={cropModal.outputMime} ratioMsg={cropModal.ratioMsg}
+              onCancel={onCropCancel} onConfirm={onCropConfirm}
+            />
+          )}
         </div>
         );
       })()}
@@ -7649,6 +8145,10 @@ function ShopApp() {
   const [trackError, setTrackError]       = useState('');
   const [copied, setCopied] = useState(false);
   const [shopTab, setShopTab] = useState('all');  // 'all' | 'new' | 'popular' | 'featured'
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobileCatOpen, setMobileCatOpen] = useState(false);
+  const [catMenuOpen, setCatMenuOpen] = useState(false); // desktop/tablet Categories dropdown
+  const catMenuRef = useRef(null);
   const [detailProduct, setDetailProduct] = useState(null);
   const [detailQty, setDetailQty] = useState(1);
   const [detailImgIdx, setDetailImgIdx] = useState(0);
@@ -7786,6 +8286,25 @@ function ShopApp() {
         .catch(() => setWishlistIds(prev => { const s = new Set(prev); s.delete(productId); return s; }));
     }
   };
+
+  // Close the desktop/tablet Categories dropdown on outside click or Escape.
+  useEffect(() => {
+    if (!catMenuOpen) return;
+    const onDocClick = (e) => { if (catMenuRef.current && !catMenuRef.current.contains(e.target)) setCatMenuOpen(false); };
+    const onKeyDown = (e) => { if (e.key === 'Escape') setCatMenuOpen(false); };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [catMenuOpen]);
+
+  // Lock page scroll while the mobile nav drawer is open.
+  useEffect(() => {
+    document.body.style.overflow = mobileNavOpen ? 'hidden' : '';
+    return () => { document.body.style.overflow = ''; };
+  }, [mobileNavOpen]);
 
   const addToCart = (p, selectedColor, selectedSize) => {
     const key = p.barcode + (selectedColor||'') + (selectedSize||'');
@@ -7971,7 +8490,39 @@ function ShopApp() {
     return null; // 'all' — use filtered (cat + search)
   })();
 
-  const displaySource = shopTab === 'all' ? filtered : (tabFiltered || []);
+  // Collapse colour-variant siblings into one card — the product detail page
+  // already lets the customer switch colour/size via its own picker, so the
+  // grid must not list each colour as a separate product.
+  // Note: the public products API (unlike the authenticated admin one) does not
+  // expose `sku`, so siblings are grouped by name+category instead of base SKU —
+  // every colour/size variant created together always shares the same name and
+  // category (see createProduct in the admin form), so this is a safe match key.
+  const dedupeColorFamilies = (list) => {
+    const seen = new Set();
+    const result = [];
+    for (const p of list) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      if (p.color) {
+        const siblings = list.filter(x => x.category === p.category && x.name === p.name && x.color);
+        if (siblings.length > 1) {
+          siblings.forEach(s => seen.add(s.id));
+          result.push([...siblings].sort((a, b) => {
+            // Prefer an in-stock sibling as the card's representative so the merged
+            // card isn't wrongly shown/disabled as sold-out when other colours aren't.
+            const aOos = (a.stockQty ?? 0) <= 0, bOos = (b.stockQty ?? 0) <= 0;
+            if (aOos !== bOos) return aOos ? 1 : -1;
+            return (a.color || '').localeCompare(b.color || '');
+          })[0]);
+          continue;
+        }
+      }
+      result.push(p);
+    }
+    return result;
+  };
+
+  const displaySource = dedupeColorFamilies(shopTab === 'all' ? filtered : (tabFiltered || []));
   const SHOP_PAGE_SIZE = 10;
   const shopTotalPages = Math.ceil(displaySource.length / SHOP_PAGE_SIZE);
   const shopPageSafe   = Math.min(shopPage, Math.max(1, shopTotalPages));
@@ -8306,16 +8857,17 @@ function ShopApp() {
   if (detailProduct) {
     const dp = detailProduct;
     const dpUrls = imgUrls(dp);
-    // Group all colour-variant siblings (same base SKU + category) so we can render them as a single product with a colour picker
-    const dpBaseSku = baseSkuOf(dp.sku);
-    const colorFamily = products.filter(p => p.category === dp.category && baseSkuOf(p.sku) === dpBaseSku && p.color);
+    // Group all colour-variant siblings (same name + category — the public API doesn't
+    // expose `sku`, so unlike the admin side this can't group by base SKU; see
+    // dedupeColorFamilies above) so we can render them as a single product with a colour picker
+    const colorFamily = products.filter(p => p.category === dp.category && p.name === dp.name && p.color);
     const hasColorFamily = colorFamily.length > 1;
 
-    // Aggregate size options across all siblings with the same base SKU + category.
+    // Aggregate size options across all siblings with the same name + category.
     // If the colour family is active, only look at siblings with the same colour as dp.
     const sizeSiblings = products.filter(p =>
       p.category === dp.category &&
-      baseSkuOf(p.sku) === dpBaseSku &&
+      p.name === dp.name &&
       (!hasColorFamily || p.color === dp.color)
     );
     // Build { size, product } pairs; preserve insertion order, deduplicate sizes
@@ -8330,8 +8882,11 @@ function ShopApp() {
       return result;
     })();
     const hasSizeFamily = sizeFamily.length > 0;
-    // Exclude colour siblings from "You May Also Like" since they're shown in the colour picker above
-    const similar = products.filter(p => p.category === dp.category && p.id !== dp.id && !(hasColorFamily && baseSkuOf(p.sku) === dpBaseSku)).slice(0, 8);
+    // Exclude colour siblings from "You May Also Like" since they're shown in the colour picker above.
+    // Other similar products are also deduped by colour family so each shows once.
+    const similar = dedupeColorFamilies(
+      products.filter(p => p.category === dp.category && p.id !== dp.id && !(hasColorFamily && p.name === dp.name))
+    ).slice(0, 8);
     return (
       <>
         <div className="s2-detail-page">
@@ -8662,6 +9217,10 @@ function ShopApp() {
       {/* ── Top header ── */}
       <header className="s2-header">
         <div className="s2-header-inner">
+          <button type="button" className="s2-hamburger" aria-label="Open menu" aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen(o => !o)}>
+            <span/><span/><span/>
+          </button>
           <div className="s2-brand">
             <img src={shopLogoSrc} alt={shopName} className="s2-logo" onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src='/logo.png';}} />
             <div className="s2-brand-text">
@@ -8671,13 +9230,32 @@ function ShopApp() {
           <nav className="s2-nav">
             <button className={`s2-nav-link ${!filterCat&&shopView==='shop'?'s2-nav-active':''}`}
               onClick={() => { setShopView('shop'); setFilterCat(''); setSearch(''); }}>HOME</button>
-            {cats.map(c => (
-              <button key={c} className={`s2-nav-link ${filterCat===c&&shopView==='shop'?'s2-nav-active':''}`}
-                onClick={() => { setShopView('shop'); setFilterCat(c); }}>
-                {c.toUpperCase()}
+            <div className="s2-nav-dd" ref={catMenuRef}>
+              <button type="button" className={`s2-nav-link s2-nav-dd-trigger ${filterCat && shopView==='shop' ? 's2-nav-active' : ''}`}
+                aria-haspopup="true" aria-expanded={catMenuOpen} onClick={() => setCatMenuOpen(o => !o)}>
+                CATEGORIES <span className={`s2-nav-caret ${catMenuOpen ? 'open' : ''}`}>▾</span>
               </button>
-            ))}
+              {catMenuOpen && (
+                <div className="s2-nav-dd-panel" role="menu">
+                  {cats.length === 0 && <div className="s2-nav-dd-empty">No categories yet</div>}
+                  {cats.map(c => (
+                    <button key={c} type="button" role="menuitem"
+                      className={`s2-nav-dd-item ${filterCat===c && shopView==='shop' ? 's2-nav-dd-item-active' : ''}`}
+                      onClick={() => { setShopView('shop'); setFilterCat(c); setCatMenuOpen(false); }}>
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {publicOffers.length > 0 && (
+              <button className="s2-nav-link s2-nav-offer" onClick={() => {
+                setShopView('shop');
+                setTimeout(() => document.getElementById('s2-offers')?.scrollIntoView({ behavior: 'smooth' }), 0);
+              }}>🎁 OFFER ZONE</button>
+            )}
           </nav>
+          <span className="s2-powered-nav">Powered by <b>theshopclaude</b></span>
           <div className="s2-header-actions">
             <button className="s2-icon-btn" title="Search" aria-label="Search" onClick={() => document.getElementById('s2-search-input')?.focus()}>
               🔍
@@ -8728,6 +9306,42 @@ function ShopApp() {
               value={search} onChange={e => setSearch(e.target.value)} />
           </div>
         )}
+
+        {/* ── Mobile nav drawer ── */}
+        {mobileNavOpen && <div className="s2-mobile-overlay" onClick={() => setMobileNavOpen(false)} />}
+        <nav className={`s2-mobile-drawer ${mobileNavOpen ? 'open' : ''}`} aria-hidden={!mobileNavOpen}>
+          <button type="button" className="s2-mobile-link"
+            onClick={() => { setShopView('shop'); setFilterCat(''); setSearch(''); setMobileNavOpen(false); }}>
+            Home
+          </button>
+          <button type="button" className="s2-mobile-accordion-trigger" aria-expanded={mobileCatOpen}
+            onClick={() => setMobileCatOpen(o => !o)}>
+            Categories <span className={`s2-nav-caret ${mobileCatOpen ? 'open' : ''}`}>▾</span>
+          </button>
+          <div className={`s2-mobile-accordion-panel ${mobileCatOpen ? 'open' : ''}`}>
+            {cats.map(c => (
+              <button key={c} type="button"
+                className={`s2-mobile-sublink ${filterCat===c && shopView==='shop' ? 's2-mobile-link-active' : ''}`}
+                onClick={() => { setShopView('shop'); setFilterCat(c); setMobileNavOpen(false); }}>
+                {c}
+              </button>
+            ))}
+            {cats.length === 0 && <div className="s2-mobile-sublink s2-nav-dd-empty">No categories yet</div>}
+          </div>
+          {publicOffers.length > 0 && (
+            <button type="button" className="s2-mobile-link s2-mobile-offer" onClick={() => {
+              setShopView('shop'); setMobileNavOpen(false);
+              setTimeout(() => document.getElementById('s2-offers')?.scrollIntoView({ behavior: 'smooth' }), 0);
+            }}>
+              🎁 Offer Zone
+            </button>
+          )}
+          <button type="button" className="s2-mobile-link"
+            onClick={() => { setShopView(shopView==='track'?'shop':'track'); setTrackedOrders(null); setTrackError(''); setTrackInput(''); setMobileNavOpen(false); }}>
+            📦 Track Order
+          </button>
+          <div className="s2-mobile-powered">Powered by <b>theshopclaude</b></div>
+        </nav>
       </header>
 
       {/* ── My Wishlist page ── */}
@@ -8797,7 +9411,7 @@ function ShopApp() {
             <p className="s2-track-sub">Enter your Order ID or the mobile number you used while ordering.</p>
             <form className="s2-track-form" onSubmit={trackOrder}>
               <input className="s2-track-input"
-                placeholder="e.g. WEB-20260612-0001 or 9747303943"
+                placeholder="e.g. WEB-XXXXXXXX-XXXX or XXXXXXX943"
                 value={trackInput} onChange={e => setTrackInput(e.target.value)} />
               <button type="submit" className="s2-track-submit">Track Order</button>
             </form>
@@ -8848,7 +9462,7 @@ function ShopApp() {
         {(() => {
           const bannerImg = shopInfo.bannerUrl ? `${BACKEND}${shopInfo.bannerUrl}` : null;
           return (
-            <section className="s2-hero" style={bannerImg ? {
+            <section className={`s2-hero${bannerImg ? ' s2-hero-photo' : ''}`} style={bannerImg ? {
               backgroundImage: `url(${bannerImg})`,
               backgroundSize: 'cover',
               backgroundPosition: 'center',
@@ -8868,7 +9482,7 @@ function ShopApp() {
 
         {/* ── Offers & Combos section ── */}
         {publicOffers.length > 0 && (
-          <div className="s2-offers-festive-wrap">
+          <div className="s2-offers-festive-wrap" id="s2-offers">
             <div className="s2-festive-bg" aria-hidden="true"/>
             <section className="s2-offers-section">
             <div className="s2-section-hdr" style={{padding:'0 0 8px'}}>
@@ -8937,19 +9551,19 @@ function ShopApp() {
                   {pagedProducts.map((p, pIdx) => {
                     const urls = imgUrls(p);
                     const isNew = p.createdAt && (now - new Date(p.createdAt).getTime()) < 60 * 24 * 60 * 60 * 1000;
+                    // Cards that stand in for a colour family must let the customer pick a
+                    // colour before adding — open the detail page's colour picker instead
+                    // of silently adding whichever variant happens to represent the card.
+                    const hasColorSiblings = Boolean(p.color) && products.some(x => x.id !== p.id && x.category === p.category && x.name === p.name && x.color);
+                    const openDetail = () => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); };
                     return (
                     <div key={p.id} className={`s2-card ${p.stockQty === 0 ? 's2-card-soldout' : ''}`}
-                      onClick={() => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); }}>
+                      onClick={openDetail}>
                       <div className="s2-card-img-wrap">
                         {p.stockQty === 0 && <div className="s2-sold-ribbon">Sold Out</div>}
                         {p.festiveOffer && p.stockQty > 0 && <div className="s2-new-badge" style={{background:'#dc2626'}}>🎉 Sale</div>}
                         {!p.festiveOffer && isNew && p.stockQty > 0 && <div className="s2-new-badge">NEW</div>}
                         {p.featured && <div className="s2-fav-badge">❤</div>}
-                        <button className={`s2-wl-btn ${wishlistIds.has(p.id) ? 's2-wl-btn-active' : ''}`}
-                          title={wishlistIds.has(p.id) ? 'Remove from Wishlist' : 'Save to Wishlist'}
-                          onClick={e => toggleWishlist(p.id, e)}>
-                          {wishlistIds.has(p.id) ? '❤️' : '🤍'}
-                        </button>
                         <button className={`s2-wl-btn ${wishlistIds.has(p.id) ? 's2-wl-btn-active' : ''}`}
                           title={wishlistIds.has(p.id) ? 'Remove from Wishlist' : 'Save to Wishlist'}
                           onClick={e => toggleWishlist(p.id, e)}>
@@ -8962,7 +9576,7 @@ function ShopApp() {
                           : null}
                         <div className="s2-card-placeholder" style={{display: urls.length > 0 ? 'none' : 'flex'}}><span>💎</span></div>
                         {p.stockQty > 0
-                          ? <button className="s2-quick-add" onClick={e => { e.stopPropagation(); addToCart(p); }}>Add to Cart</button>
+                          ? <button className="s2-quick-add" onClick={e => { e.stopPropagation(); if (hasColorSiblings) openDetail(); else addToCart(p); }}>{hasColorSiblings ? 'Select Colour' : 'Add to Cart'}</button>
                           : <div className="s2-out-of-stock">Out of Stock</div>
                         }
                       </div>
@@ -9381,7 +9995,6 @@ function ShopApp() {
               <div className="s2-footer-col-title">Help</div>
               <button className="s2-footer-link" onClick={() => setShopView('track')}>Track Order</button>
               <button className="s2-footer-link" onClick={() => { setShopView('wishlist'); window.scrollTo(0,0); }}>My Wishlist</button>
-              <button className="s2-footer-link" onClick={() => { setShopView('wishlist'); window.scrollTo(0,0); }}>My Wishlist</button>
               {shopInfo.phoneNumber
                 ? <a className="s2-footer-link" href={`https://wa.me/91${shopInfo.phoneNumber.replace(/\D/g,'')}`} target="_blank" rel="noopener noreferrer">WhatsApp Support</a>
                 : <span className="s2-footer-link" style={{opacity:0.5,cursor:'default'}} title="Shop hasn't set up a WhatsApp contact number yet">WhatsApp Support</span>
@@ -9391,7 +10004,7 @@ function ShopApp() {
         </div>
         <div className="s2-footer-bottom">
           © {new Date().getFullYear()} {shopName} · All rights reserved
-          <span className="s2-powered-by"> · Powered by <a href="https://theshopclaude.com" target="_blank" rel="noopener noreferrer" className="s2-powered-link">ShopClaude</a></span>
+          <span className="s2-powered-by"> · Powered by <a href="https://theshopclaude.com" target="_blank" rel="noopener noreferrer" className="s2-powered-link">TheShopClaude</a></span>
         </div>
       </footer>
 
