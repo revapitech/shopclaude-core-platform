@@ -7673,6 +7673,21 @@ function ShopApp() {
   const [comboSelection, setComboSelection] = useState([]); // selected barcodes for CUSTOMER_SELECT
   const [productsLoading, setProductsLoading] = useState(true);
 
+  // ── Customer auth & wishlist ──────────────────────────────────────────────
+  const [customerToken, setCustomerToken] = useState(() => localStorage.getItem('sc_customer_token'));
+  const [customer, setCustomer] = useState(null);
+  const [wishlistIds, setWishlistIds] = useState(new Set());
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [loginStep, setLoginStep] = useState('phone');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginOtp, setLoginOtp] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [otpCountdown, setOtpCountdown] = useState(0);
+  const [pendingWishlistId, setPendingWishlistId] = useState(null);
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const [wishlistProducts, setWishlistProducts] = useState([]);
+
   useEffect(() => {
     const sub = getSubdomain();
     // Stage 1: shop branding loads first so the header/hero renders immediately.
@@ -7686,6 +7701,91 @@ function ShopApp() {
     axios.get(`${API}/public/digital/products?subdomain=${sub}`).then(r => setDigitalProducts(r.data)).catch(() => {});
     axios.get(`${API}/public/offers?subdomain=${sub}`).then(r => setPublicOffers(r.data)).catch(() => {});
   }, []);
+
+  // Load customer profile + wishlist when token changes
+  useEffect(() => {
+    if (!customerToken) { setCustomer(null); setWishlistIds(new Set()); setWishlistProducts([]); return; }
+    const auth = { headers: { Authorization: `Bearer ${customerToken}` } };
+    axios.get(`${API}/customer/profile`, auth)
+      .then(r => setCustomer(r.data))
+      .catch(() => { localStorage.removeItem('sc_customer_token'); setCustomerToken(null); });
+    axios.get(`${API}/customer/wishlist/ids`, auth)
+      .then(r => setWishlistIds(new Set(r.data)))
+      .catch(() => {});
+  }, [customerToken]);
+
+  // Fetch full wishlist products when navigating to wishlist view
+  useEffect(() => {
+    if (shopView !== 'wishlist' || !customerToken) return;
+    const auth = { headers: { Authorization: `Bearer ${customerToken}` } };
+    axios.get(`${API}/customer/wishlist`, auth).then(r => setWishlistProducts(r.data)).catch(() => {});
+  }, [shopView, customerToken]);
+
+  // OTP resend countdown
+  useEffect(() => {
+    if (otpCountdown <= 0) return;
+    const t = setInterval(() => setOtpCountdown(c => { if (c <= 1) { clearInterval(t); return 0; } return c - 1; }), 1000);
+    return () => clearInterval(t);
+  }, [otpCountdown]);
+
+  const customerAuthHeaders = () => ({ headers: { Authorization: `Bearer ${customerToken}` } });
+
+  const handleSendOtp = async () => {
+    if (!/^\d{10}$/.test(loginPhone)) { setLoginError('Enter a valid 10-digit number.'); return; }
+    setLoginLoading(true); setLoginError('');
+    try {
+      await axios.post(`${API}/public/customer-auth/send-otp`, { phone: loginPhone, subdomain: getSubdomain() });
+      setLoginStep('otp'); setOtpCountdown(60);
+    } catch (e) {
+      setLoginError(e.response?.data?.error || e.response?.data?.message || 'Failed to send OTP.');
+    } finally { setLoginLoading(false); }
+  };
+
+  const handleVerifyOtp = async () => {
+    if (!/^\d{6}$/.test(loginOtp)) { setLoginError('Enter the 6-digit OTP.'); return; }
+    setLoginLoading(true); setLoginError('');
+    try {
+      const r = await axios.post(`${API}/public/customer-auth/verify-otp`, { phone: loginPhone, otp: loginOtp, subdomain: getSubdomain() });
+      const token = r.data.token;
+      localStorage.setItem('sc_customer_token', token);
+      setCustomerToken(token);
+      setCustomer({ id: r.data.customerId, name: r.data.name, phone: r.data.phone });
+      const auth = { headers: { Authorization: `Bearer ${token}` } };
+      axios.get(`${API}/customer/wishlist/ids`, auth).then(res => setWishlistIds(new Set(res.data))).catch(() => {});
+      if (pendingWishlistId) {
+        const pid = pendingWishlistId;
+        axios.post(`${API}/customer/wishlist`, { productId: pid }, auth)
+          .then(() => setWishlistIds(prev => new Set([...prev, pid])))
+          .catch(() => {});
+        setPendingWishlistId(null);
+      }
+      setShowLoginModal(false);
+      setLoginStep('phone'); setLoginPhone(''); setLoginOtp(''); setLoginError('');
+    } catch (e) {
+      setLoginError(e.response?.data?.error || e.response?.data?.message || 'OTP verification failed.');
+    } finally { setLoginLoading(false); }
+  };
+
+  const handleCustomerLogout = () => {
+    localStorage.removeItem('sc_customer_token');
+    setCustomerToken(null); setCustomer(null); setWishlistIds(new Set()); setWishlistProducts([]);
+    setShowAccountMenu(false);
+    if (shopView === 'wishlist') setShopView('shop');
+  };
+
+  const toggleWishlist = (productId, e) => {
+    if (e) e.stopPropagation();
+    if (!customerToken) { setPendingWishlistId(productId); setShowLoginModal(true); return; }
+    const isWishlisted = wishlistIds.has(productId);
+    setWishlistIds(prev => { const s = new Set(prev); if (isWishlisted) s.delete(productId); else s.add(productId); return s; });
+    if (isWishlisted) {
+      axios.delete(`${API}/customer/wishlist/${productId}`, customerAuthHeaders())
+        .catch(() => setWishlistIds(prev => new Set([...prev, productId])));
+    } else {
+      axios.post(`${API}/customer/wishlist`, { productId }, customerAuthHeaders())
+        .catch(() => setWishlistIds(prev => { const s = new Set(prev); s.delete(productId); return s; }));
+    }
+  };
 
   const addToCart = (p, selectedColor, selectedSize) => {
     const key = p.barcode + (selectedColor||'') + (selectedSize||'');
@@ -8240,9 +8340,18 @@ function ShopApp() {
           <div className="s2-header-inner">
             <img src={shopLogoSrc} className="s2-logo" alt={shopName} onClick={() => setDetailProduct(null)} style={{cursor:'pointer'}} onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src='/logo.png';}} />
             <button className="s2-back-btn" onClick={() => { setDetailProduct(null); window.scrollTo({top:0,behavior:'smooth'}); }}>← Back</button>
-            <button className="s2-cart-icon" onClick={() => setShowCart(true)}>
-              🛍️ {cartCount > 0 && <span className="s2-cart-badge">{cartCount}</span>}
-            </button>
+            <div style={{display:'flex',alignItems:'center',gap:8}}>
+              {customer ? (
+                <button className="s2-icon-btn" title="Wishlist" onClick={() => { setDetailProduct(null); setShopView('wishlist'); window.scrollTo({top:0}); }} style={{fontSize:18}}>
+                  {wishlistIds.has(dp.id) ? '❤️' : '🤍'}
+                </button>
+              ) : (
+                <button className="s2-icon-btn" title="Login" onClick={() => setShowLoginModal(true)} style={{fontSize:18}}>👤</button>
+              )}
+              <button className="s2-cart-icon" onClick={() => setShowCart(true)}>
+                🛍️ {cartCount > 0 && <span className="s2-cart-badge">{cartCount}</span>}
+              </button>
+            </div>
           </div>
         </header>
 
@@ -8360,11 +8469,18 @@ function ShopApp() {
                   setDetailProduct(null);
                   setShowCart(true);
                 }}>🛍️ Add to Cart</button>
-                <button className="s2-detail-buy" onClick={() => {
-                  for (let i = 0; i < detailQty; i++) addToCart(dp, detailColor, detailSize);
-                  setDetailProduct(null);
-                  setCheckout(true);
-                }}>Buy Now</button>
+                <div style={{display:'flex',gap:10}}>
+                  <button className="s2-detail-buy" style={{flex:1}} onClick={() => {
+                    for (let i = 0; i < detailQty; i++) addToCart(dp, detailColor, detailSize);
+                    setDetailProduct(null);
+                    setCheckout(true);
+                  }}>Buy Now</button>
+                  <button className={'s2-detail-wl-btn' + (wishlistIds.has(dp.id) ? ' s2-detail-wl-active' : '')}
+                    title={wishlistIds.has(dp.id) ? 'Remove from Wishlist' : 'Add to Wishlist'}
+                    onClick={e => toggleWishlist(dp.id, e)}>
+                    {wishlistIds.has(dp.id) ? '❤️' : '🤍'}
+                  </button>
+                </div>
               </>
             ) : (
               <div className="s2-detail-oos">Currently Out of Stock</div>
@@ -8574,6 +8690,32 @@ function ShopApp() {
             >
               📦
             </button>
+            {customer ? (
+              <div className="s2-account-wrap" style={{position:'relative'}}>
+                <button className="s2-icon-btn" title="Wishlist" aria-label="Wishlist"
+                  onClick={() => { setShopView('wishlist'); window.scrollTo({top:0,behavior:'smooth'}); }}>
+                  <span className="s2-wl-heart-icon">{wishlistIds.size > 0 ? '❤️' : '🤍'}</span>
+                  {wishlistIds.size > 0 && <span className="s2-cart-count" style={{background:'#e11d48'}}>{wishlistIds.size}</span>}
+                </button>
+                <button className="s2-icon-btn s2-account-btn" title="My Account" aria-label="My Account"
+                  onClick={() => setShowAccountMenu(v => !v)}>
+                  👤
+                </button>
+                {showAccountMenu && (
+                  <div className="s2-account-menu" onClick={() => setShowAccountMenu(false)}>
+                    <div className="s2-account-menu-phone">+91 {customer.phone}</div>
+                    {customer.name && <div className="s2-account-menu-name">{customer.name}</div>}
+                    <button className="s2-account-menu-item" onClick={() => { setShopView('wishlist'); window.scrollTo({top:0,behavior:'smooth'}); }}>🤍 My Wishlist</button>
+                    <button className="s2-account-menu-item s2-account-menu-logout" onClick={handleCustomerLogout}>Logout</button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <button className="s2-icon-btn" title="Login" aria-label="Login"
+                onClick={() => { setShowLoginModal(true); setLoginStep('phone'); setLoginError(''); }}>
+                👤
+              </button>
+            )}
             <button className="s2-cart-icon-btn" title="Cart" aria-label="Cart" onClick={() => setShowCart(true)}>
               🛒
               {cartCount > 0 && <span className="s2-cart-count">{cartCount}</span>}
@@ -8587,6 +8729,65 @@ function ShopApp() {
           </div>
         )}
       </header>
+
+      {/* ── My Wishlist page ── */}
+      {shopView === 'wishlist' && (
+        <main className="s2-main">
+          <div className="s2-wishlist-page">
+            <div className="s2-wishlist-header">
+              <h2 className="s2-wishlist-title">My Wishlist</h2>
+              <button className="s2-wl-back-btn" onClick={() => setShopView('shop')}>← Continue Shopping</button>
+            </div>
+            {!customer ? (
+              <div className="s2-wl-empty">
+                <div className="s2-wl-empty-icon">🔐</div>
+                <p>Please log in to view your wishlist.</p>
+                <button className="s2-wl-login-btn" onClick={() => setShowLoginModal(true)}>Login</button>
+              </div>
+            ) : wishlistProducts.length === 0 ? (
+              <div className="s2-wl-empty">
+                <div className="s2-wl-empty-icon">🤍</div>
+                <p>You haven't added any products to your wishlist yet.</p>
+                <button className="s2-wl-login-btn" onClick={() => setShopView('shop')}>Browse Products →</button>
+              </div>
+            ) : (
+              <div className="s2-wl-grid">
+                {wishlistProducts.map(p => {
+                  const urls = imgUrls(p);
+                  return (
+                    <div key={p.id} className="s2-wl-card">
+                      <div className="s2-wl-card-img" onClick={() => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); }}>
+                        {urls.length > 0
+                          ? <img src={imgSrc(urls[0])} alt={p.name} />
+                          : <div className="s2-wl-card-placeholder">💎</div>}
+                        {p.stockQty === 0 && <div className="s2-sold-ribbon">Sold Out</div>}
+                      </div>
+                      <div className="s2-wl-card-body">
+                        <div className="s2-wl-card-cat">{p.category}</div>
+                        <div className="s2-wl-card-name">{p.name}</div>
+                        <div className="s2-wl-card-price">
+                          ₹{Number(p.discountedPrice ?? p.sellingPrice).toFixed(2)}
+                          {p.discountedPrice && <span className="s2-wl-card-orig">₹{Number(p.sellingPrice).toFixed(0)}</span>}
+                        </div>
+                        <div className="s2-wl-card-actions">
+                          {p.stockQty > 0 ? (
+                            <button className="s2-wl-atc-btn" onClick={() => { addToCart(p); setShowCart(true); }}>Add to Cart</button>
+                          ) : (
+                            <span className="s2-wl-oos">Out of Stock</span>
+                          )}
+                          <button className="s2-wl-remove-btn" onClick={e => { toggleWishlist(p.id, e); setWishlistProducts(prev => prev.filter(x => x.id !== p.id)); }}>
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </main>
+      )}
 
       {/* ── Track Order page ── */}
       {shopView === 'track' && (
@@ -8744,6 +8945,16 @@ function ShopApp() {
                         {p.festiveOffer && p.stockQty > 0 && <div className="s2-new-badge" style={{background:'#dc2626'}}>🎉 Sale</div>}
                         {!p.festiveOffer && isNew && p.stockQty > 0 && <div className="s2-new-badge">NEW</div>}
                         {p.featured && <div className="s2-fav-badge">❤</div>}
+                        <button className={`s2-wl-btn ${wishlistIds.has(p.id) ? 's2-wl-btn-active' : ''}`}
+                          title={wishlistIds.has(p.id) ? 'Remove from Wishlist' : 'Save to Wishlist'}
+                          onClick={e => toggleWishlist(p.id, e)}>
+                          {wishlistIds.has(p.id) ? '❤️' : '🤍'}
+                        </button>
+                        <button className={`s2-wl-btn ${wishlistIds.has(p.id) ? 's2-wl-btn-active' : ''}`}
+                          title={wishlistIds.has(p.id) ? 'Remove from Wishlist' : 'Save to Wishlist'}
+                          onClick={e => toggleWishlist(p.id, e)}>
+                          {wishlistIds.has(p.id) ? '❤️' : '🤍'}
+                        </button>
                         {urls.length > 0
                           ? <img src={imgSrc(urls[0])} alt={p.name} className="s2-card-img"
                               loading={pIdx < 4 ? 'eager' : 'lazy'}
@@ -9096,6 +9307,62 @@ function ShopApp() {
         </div>
       )}
 
+      {/* ── Customer Login Modal ── */}
+      {showLoginModal && (
+        <div className="s2-modal-overlay" onClick={() => setShowLoginModal(false)}>
+          <div className="s2-login-modal" onClick={e => e.stopPropagation()}>
+            <button className="s2-login-close" onClick={() => setShowLoginModal(false)}>✕</button>
+            <div className="s2-login-brand">
+              <img src={shopLogoSrc} alt={shopName} className="s2-login-logo" onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src='/logo.png';}} />
+            </div>
+            <h2 className="s2-login-title">{loginStep === 'phone' ? 'Sign In / Sign Up' : 'Enter OTP'}</h2>
+            {loginStep === 'phone' ? (
+              <>
+                <p className="s2-login-sub">Enter your mobile number to continue</p>
+                <div className="s2-login-phone-row">
+                  <span className="s2-login-cc">+91</span>
+                  <input className="s2-login-input" type="tel" inputMode="numeric" maxLength={10}
+                    placeholder="10-digit mobile number"
+                    value={loginPhone}
+                    onChange={e => { setLoginPhone(e.target.value.replace(/\D/g,'').slice(0,10)); setLoginError(''); }}
+                    onKeyDown={e => e.key === 'Enter' && handleSendOtp()}
+                    autoFocus />
+                </div>
+                {loginError && <p className="s2-login-error">{loginError}</p>}
+                <button className="s2-login-otp-btn" disabled={loginLoading || loginPhone.length !== 10}
+                  onClick={handleSendOtp}>
+                  {loginLoading ? 'Sending…' : 'Send OTP'}
+                </button>
+                <p className="s2-login-tos">By continuing, you agree to our terms of service.</p>
+              </>
+            ) : (
+              <>
+                <p className="s2-login-sub">OTP sent to +91 {loginPhone} &nbsp;
+                  <button className="s2-login-change" onClick={() => { setLoginStep('phone'); setLoginOtp(''); setLoginError(''); }}>Change</button>
+                </p>
+                <input className="s2-login-input s2-otp-input" type="tel" inputMode="numeric" maxLength={6}
+                  placeholder="6-digit OTP"
+                  value={loginOtp}
+                  onChange={e => { setLoginOtp(e.target.value.replace(/\D/g,'').slice(0,6)); setLoginError(''); }}
+                  onKeyDown={e => e.key === 'Enter' && handleVerifyOtp()}
+                  autoFocus />
+                {loginError && <p className="s2-login-error">{loginError}</p>}
+                <button className="s2-login-otp-btn" disabled={loginLoading || loginOtp.length !== 6}
+                  onClick={handleVerifyOtp}>
+                  {loginLoading ? 'Verifying…' : 'Verify OTP'}
+                </button>
+                <div className="s2-login-resend">
+                  {otpCountdown > 0
+                    ? <span>Resend OTP in {otpCountdown}s</span>
+                    : <button className="s2-login-change" onClick={() => { setLoginOtp(''); setLoginError(''); handleSendOtp(); }}>Resend OTP</button>
+                  }
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ── Footer ── */}
       <footer className="s2-footer">
         <div className="s2-footer-inner">
@@ -9113,6 +9380,8 @@ function ShopApp() {
             <div className="s2-footer-col">
               <div className="s2-footer-col-title">Help</div>
               <button className="s2-footer-link" onClick={() => setShopView('track')}>Track Order</button>
+              <button className="s2-footer-link" onClick={() => { setShopView('wishlist'); window.scrollTo(0,0); }}>My Wishlist</button>
+              <button className="s2-footer-link" onClick={() => { setShopView('wishlist'); window.scrollTo(0,0); }}>My Wishlist</button>
               {shopInfo.phoneNumber
                 ? <a className="s2-footer-link" href={`https://wa.me/91${shopInfo.phoneNumber.replace(/\D/g,'')}`} target="_blank" rel="noopener noreferrer">WhatsApp Support</a>
                 : <span className="s2-footer-link" style={{opacity:0.5,cursor:'default'}} title="Shop hasn't set up a WhatsApp contact number yet">WhatsApp Support</span>
