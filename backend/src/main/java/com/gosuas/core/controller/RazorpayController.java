@@ -31,19 +31,47 @@ public class RazorpayController {
     @Value("${razorpay.mode:TEST}")
     private String razorpayMode;
 
+    // Server-side plan pricing (paise) — single source of truth so the client can't tamper with amounts.
+    // STARTER is the current plan. YEARLY = 15 months (12 paid + 3 free).
+    // PRO:* entries kept for backward compat so existing LandingPage PRO signup still works;
+    // PRO is not offered from the admin upgrade page but is still selectable on the LandingPage.
+    private static final Map<String, Integer> PLAN_PRICES_PAISE = Map.of(
+            "STARTER:MONTHLY", 99900,   // ₹999
+            "STARTER:YEARLY",  958800,  // ₹9,588
+            "PRO:MONTHLY",     169900,  // ₹1,699
+            "PRO:YEARLY",      1630800  // ₹16,308
+    );
+
     private boolean isTestMode() {
         return !"LIVE".equalsIgnoreCase(razorpayMode);
     }
 
-    /** POST /api/payment/create-order  { amount: rupees (e.g. 299.0) } */
+    /** POST /api/payment/create-order
+     *  For plan upgrades: { plan: "STARTER", billingCycle: "MONTHLY"|"YEARLY" } — backend determines the amount.
+     *  For other uses:    { amount: rupees (e.g. 299.0) } — amount from body (backward compat). */
     @PostMapping("/create-order")
     public ResponseEntity<Map<String, Object>> createOrder(@RequestBody Map<String, Object> body) {
         try {
-            if (body.get("amount") == null) {
-                return ResponseEntity.badRequest().body(Map.of("error", "amount is required"));
-            }
+            int amountPaise;
+            Object planObj  = body.get("plan");
+            Object cycleObj = body.get("billingCycle");
 
-            int amountPaise = (int) (((Number) body.get("amount")).doubleValue() * 100);
+            if (planObj != null && cycleObj != null) {
+                // Plan upgrade: derive amount server-side — client cannot supply a custom price
+                String key = planObj.toString().toUpperCase() + ":" + cycleObj.toString().toUpperCase();
+                Integer price = PLAN_PRICES_PAISE.get(key);
+                if (price == null) {
+                    return ResponseEntity.badRequest()
+                            .body(Map.of("error", "Invalid plan or billingCycle"));
+                }
+                amountPaise = price;
+            } else {
+                // Generic / backward-compat path: amount from body
+                if (body.get("amount") == null) {
+                    return ResponseEntity.badRequest().body(Map.of("error", "amount is required"));
+                }
+                amountPaise = (int) (((Number) body.get("amount")).doubleValue() * 100);
+            }
 
             // Razorpay minimum is 100 paise (₹1)
             if (amountPaise < 100) {
@@ -76,14 +104,14 @@ public class RazorpayController {
         }
     }
 
-    /** POST /api/payment/create-subscription  { plan: "STARTER"|"PRO" }
-     *  Creates a Razorpay plan + subscription for monthly e-mandate. */
+    /** POST /api/payment/create-subscription  { plan: "STARTER" }
+     *  Creates a Razorpay plan + subscription for monthly e-mandate (₹999/month). */
     @PostMapping("/create-subscription")
     public ResponseEntity<Map<String, Object>> createSubscription(@RequestBody Map<String, Object> body) {
         try {
-            String planName = body.getOrDefault("plan", "STARTER").toString().toUpperCase();
-            int amountPaise = "PRO".equals(planName) ? 249900 : 99900; // ₹2499 or ₹999
-            String planLabel = "PRO".equals(planName) ? "Pro Plan" : "Starter Plan";
+            // E-mandate subscriptions are monthly only. STARTER is the only new plan.
+            int amountPaise = PLAN_PRICES_PAISE.getOrDefault("STARTER:MONTHLY", 99900);
+            String planLabel = "ShopClaude Plan";
 
             RazorpayClient client = new RazorpayClient(keyId, keySecret);
 

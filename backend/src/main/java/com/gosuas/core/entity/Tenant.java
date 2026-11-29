@@ -36,6 +36,17 @@ public class Tenant {
 
     private LocalDateTime planExpiresAt;
 
+    // MONTHLY or YEARLY — set at upgrade/signup time, null for FREE or legacy accounts
+    @Column(name = "billing_cycle", length = 10)
+    private String billingCycle;
+
+    // Subscription lifecycle state: ACTIVE (default) or PLAN_EXPIRED.
+    // Intentionally separate from `status` (manual admin field) so a manually-suspended
+    // tenant is never accidentally reactivated or blocked solely due to subscription logic.
+    // null is treated as ACTIVE for backward compat with existing rows.
+    @Column(name = "subscription_status", length = 15)
+    private String subscriptionStatus;
+
     @Column(name = "logo_url")
     private String logoUrl;
 

@@ -3,9 +3,12 @@ package com.gosuas.core.controller;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gosuas.core.config.TenantContext;
+import com.gosuas.core.entity.SubscriptionPayment;
 import com.gosuas.core.entity.Tenant;
+import com.gosuas.core.repository.SubscriptionPaymentRepository;
 import com.gosuas.core.repository.TenantRepository;
 import com.razorpay.Utils;
+import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -19,6 +22,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.time.LocalDateTime;
+import java.util.UUID;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +36,7 @@ import java.util.regex.Pattern;
 public class TenantController {
 
     private final TenantRepository tenantRepository;
+    private final SubscriptionPaymentRepository subscriptionPaymentRepository;
     private final ObjectMapper objectMapper;
 
     @Value("${upload.dir}")
@@ -39,7 +45,19 @@ public class TenantController {
     @Value("${razorpay.key.secret}")
     private String razorpayKeySecret;
 
-    private static final Set<String> UPGRADABLE_PLANS = Set.of("STARTER", "PRO");
+    // Only STARTER is offered to new subscribers. PRO is a legacy plan (existing customers kept as-is).
+    private static final Set<String> UPGRADABLE_PLANS = Set.of("STARTER");
+
+    // Server-side price table (paise) — the amount the create-order endpoint used to create the
+    // Razorpay order. We re-derive it here from the validated plan+billingCycle so the payment
+    // audit record reflects the actual charge, with no trust placed in any amount the client sends.
+    // IMPORTANT: Keep in sync with RazorpayController.PLAN_PRICES_PAISE.
+    private static final Map<String, Integer> PLAN_PRICES_PAISE = Map.of(
+            "STARTER:MONTHLY", 99900,   // ₹999
+            "STARTER:YEARLY",  958800,  // ₹9,588
+            "PRO:MONTHLY",     169900,  // ₹1,699
+            "PRO:YEARLY",      1630800  // ₹16,308
+    );
 
     // ── Logo / banner image validation ──────────────────────────────────────────
     private static final long MAX_IMAGE_BYTES = 10L * 1024 * 1024; // 10 MB
@@ -231,13 +249,23 @@ public class TenantController {
         }).orElse(ResponseEntity.notFound().build());
     }
 
-    /** POST /api/tenant/upgrade-plan  { plan: "STARTER"|"PRO", razorpayOrderId, razorpayPaymentId, razorpaySignature }
-     *  Verifies the Razorpay payment signature and activates the new plan for the logged-in tenant. */
+    /** POST /api/tenant/upgrade-plan  { plan: "STARTER", billingCycle: "MONTHLY"|"YEARLY", razorpayOrderId, razorpayPaymentId, razorpaySignature }
+     *  Verifies the Razorpay payment signature and activates the plan for the logged-in tenant.
+     *  Sets planExpiresAt: MONTHLY = +1 month, YEARLY = +15 months (12 paid + 3 free).
+     *
+     *  Idempotency: a pessimistic write lock on the tenant row serialises concurrent requests.
+     *  After acquiring the lock, the subscription_payment table is checked. If the payment ID
+     *  already exists, the current tenant state is returned without extending the subscription. */
     @PostMapping("/upgrade-plan")
+    @Transactional
     public ResponseEntity<?> upgradePlan(@RequestBody Map<String, String> body) {
         String plan = body.get("plan") != null ? body.get("plan").toUpperCase() : null;
         if (!UPGRADABLE_PLANS.contains(plan)) {
-            return ResponseEntity.badRequest().body(Map.of("error", "plan must be STARTER or PRO"));
+            return ResponseEntity.badRequest().body(Map.of("error", "Only STARTER plan upgrades are supported"));
+        }
+        String billingCycle = body.getOrDefault("billingCycle", "MONTHLY").toUpperCase();
+        if (!"MONTHLY".equals(billingCycle) && !"YEARLY".equals(billingCycle)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "billingCycle must be MONTHLY or YEARLY"));
         }
         String razorpayOrderId   = body.get("razorpayOrderId");
         String razorpayPaymentId = body.get("razorpayPaymentId");
@@ -245,6 +273,8 @@ public class TenantController {
         if (razorpayOrderId == null || razorpayPaymentId == null || razorpaySignature == null) {
             return ResponseEntity.badRequest().body(Map.of("error", "Payment details are required"));
         }
+
+        // Verify HMAC signature BEFORE any DB lock — pure in-memory, no side effects
         try {
             String payload  = razorpayOrderId + "|" + razorpayPaymentId;
             String expected = Utils.getHash(payload, razorpayKeySecret);
@@ -255,16 +285,54 @@ public class TenantController {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("error", "Verification error: " + e.getMessage()));
         }
 
-        Tenant tenant = tenantRepository.findById(TenantContext.getTenantId()).orElse(null);
+        UUID tenantId = TenantContext.getTenantId();
+        // Pessimistic write lock serialises concurrent upgrade-plan requests for the same tenant
+        Tenant tenant = tenantRepository.findByIdWithLock(tenantId).orElse(null);
         if (tenant == null) return ResponseEntity.notFound().build();
 
-        if ("STARTER".equals(plan) && "PRO".equals(tenant.getPlan())) {
-            return ResponseEntity.badRequest().body(Map.of("error", "You're already on the PRO plan."));
+        // Idempotency: check if this payment was already applied — inside the lock so
+        // two simultaneous requests with the same payment ID cannot both pass this check
+        if (subscriptionPaymentRepository.findByRazorpayPaymentId(razorpayPaymentId).isPresent()) {
+            return ResponseEntity.ok(tenant);
         }
 
+        // Compute expiry: YEARLY = 15 months (12 paid + 3 free), MONTHLY = 1 month.
+        // Stack on top of an unexpired plan so early renewals never waste remaining days.
+        LocalDateTime baseTime = (tenant.getPlanExpiresAt() != null && tenant.getPlanExpiresAt().isAfter(LocalDateTime.now()))
+                ? tenant.getPlanExpiresAt()
+                : LocalDateTime.now();
+        LocalDateTime expiresAt = "YEARLY".equals(billingCycle)
+                ? baseTime.plusMonths(15)
+                : baseTime.plusMonths(1);
+
+        // Amount is derived from the validated plan+billingCycle on the server — the same value that
+        // was used to create the Razorpay order. We never trust any amount sent by the client.
+        Integer amountPaise = PLAN_PRICES_PAISE.get(plan + ":" + billingCycle);
+
+        // Record the payment — unique constraint on razorpay_payment_id is the final
+        // DB-level guarantee against duplicate application
+        SubscriptionPayment payment = SubscriptionPayment.builder()
+                .tenantId(tenantId)
+                .razorpayPaymentId(razorpayPaymentId)
+                .razorpayOrderId(razorpayOrderId)
+                .plan(plan)
+                .billingCycle(billingCycle)
+                .amountPaise(amountPaise)
+                .appliedAt(LocalDateTime.now())
+                .planExpiresAt(expiresAt)
+                .build();
+        subscriptionPaymentRepository.save(payment);
+
         tenant.setPlan(plan);
-        tenant.setStatus("ACTIVE");
-        tenant.setRazorpayPaymentId(razorpayPaymentId);
+        // Never reactivate a tenant that was manually suspended by an administrator.
+        // subscriptionStatus tracks subscription lifecycle only; status is an independent admin field.
+        if (!"INACTIVE".equals(tenant.getStatus())) {
+            tenant.setStatus("ACTIVE");
+        }
+        tenant.setSubscriptionStatus("ACTIVE");
+        tenant.setBillingCycle(billingCycle);
+        tenant.setPlanExpiresAt(expiresAt);
+        tenant.setRazorpayPaymentId(razorpayPaymentId);  // kept for backward compat
         return ResponseEntity.ok(tenantRepository.save(tenant));
     }
 }

@@ -376,11 +376,13 @@ class BillServiceTest {
         BillResponse res = billService.createBill(req);
 
         assertThat(res.totalGst()).isGreaterThan(BigDecimal.ZERO);
-        assertThat(res.cgst()).isEqualByComparingTo(res.sgst()); // CGST == SGST for intra-state
+        // CGST and SGST may differ by at most 0.01 (FLOOR split for odd-penny GST)
+        assertThat(res.cgst().subtract(res.sgst()).abs())
+                .isLessThanOrEqualTo(new BigDecimal("0.01"));
         assertThat(res.igst()).isEqualByComparingTo(BigDecimal.ZERO);
-        // taxable + cgst + sgst should approximately equal grand total
+        // taxable + cgst + sgst must equal grand total exactly (no phantom paisa)
         BigDecimal reconstituted = res.taxableAmount().add(res.cgst()).add(res.sgst());
-        assertThat(reconstituted.doubleValue()).isCloseTo(res.grandTotal().doubleValue(), within(1.0));
+        assertThat(reconstituted).isEqualByComparingTo(res.grandTotal());
     }
 
     // ── Test 19: GST-registered inter-state, 12% inclusive — IGST correct ────────
@@ -507,9 +509,96 @@ class BillServiceTest {
 
         BillResponse res = billService.createBill(req);
 
-        // taxable = 500 / 1.28 ≈ 390.63; GST ≈ 109.37; CGST = SGST ≈ 54.69
+        // taxable = 500 / 1.28 = 390.63; gst = 109.37; cgst=54.68, sgst=54.69
         assertThat(res.taxableAmount().doubleValue()).isCloseTo(390.0, within(2.0));
         assertThat(res.totalGst().doubleValue()).isCloseTo(109.0, within(2.0));
-        assertThat(res.cgst()).isEqualByComparingTo(res.sgst());
+        // cgst and sgst may differ by at most 0.01 (FLOOR split, not equal halves)
+        assertThat(res.cgst().subtract(res.sgst()).abs())
+                .isLessThanOrEqualTo(new BigDecimal("0.01"));
+    }
+
+    // ── Test 26: Invoice reconciliation — taxable + totalGst == grandTotal ───────
+    // Verifies the FLOOR-based CGST/SGST split leaves no phantom paisa on the invoice.
+    @Test
+    void t26_invoiceReconciles_18pct() {
+        product.setGstRate(new BigDecimal("18")); // 500/1.18=423.73, gst=76.27 (odd paise)
+        when(tenantRepository.findById(tenantId)).thenReturn(Optional.of(gstTenant("INTRA")));
+
+        BillResponse res = billService.createBill(new BillRequest("Alice", null,
+                BigDecimal.ZERO, "CASH", null,
+                List.of(new BillItemRequest("BAR001", 1))));
+
+        // taxableAmount + cgst + sgst must equal grandTotal exactly (no phantom paisa)
+        BigDecimal reconstructed = res.taxableAmount().add(res.cgst()).add(res.sgst());
+        assertThat(reconstructed).isEqualByComparingTo(res.grandTotal());
+        // cgst + sgst must equal totalGst exactly
+        assertThat(res.cgst().add(res.sgst())).isEqualByComparingTo(res.totalGst());
+    }
+
+    // ── Test 27: Invoice reconciliation — taxable + totalGst == grandTotal (28%) ─
+    @Test
+    void t27_invoiceReconciles_28pct() {
+        product.setGstRate(new BigDecimal("28")); // 500/1.28=390.63, gst=109.37 (odd paise)
+        when(tenantRepository.findById(tenantId)).thenReturn(Optional.of(gstTenant("INTRA")));
+
+        BillResponse res = billService.createBill(new BillRequest("Bob", null,
+                BigDecimal.ZERO, "CASH", null,
+                List.of(new BillItemRequest("BAR001", 1))));
+
+        BigDecimal reconstructed = res.taxableAmount().add(res.cgst()).add(res.sgst());
+        assertThat(reconstructed).isEqualByComparingTo(res.grandTotal());
+        assertThat(res.cgst().add(res.sgst())).isEqualByComparingTo(res.totalGst());
+    }
+
+    // ── Test 28: Multi-item mixed GST rates — bill-level reconciliation ───────────
+    @Test
+    void t28_multiItemMixedRates_reconciles() {
+        // Set up a second product at a different price and rate
+        Product product2 = new Product();
+        product2.setId(UUID.randomUUID());
+        product2.setName("Jeans");
+        product2.setBarcode("BAR002");
+        product2.setSellingPrice(new BigDecimal("1180.00")); // 1180/1.18=1000, gst=180
+        product2.setGstRate(new BigDecimal("18"));
+
+        when(productRepository.findByBarcodeAndTenantId("BAR002", tenantId))
+                .thenReturn(Optional.of(product2));
+        when(productRepository.decrementStock(eq(product2.getId()), eq(tenantId), anyInt()))
+                .thenReturn(1);
+
+        product.setGstRate(new BigDecimal("12")); // 500/1.12=446.43, gst=53.57
+        when(tenantRepository.findById(tenantId)).thenReturn(Optional.of(gstTenant("INTRA")));
+
+        BillResponse res = billService.createBill(new BillRequest("Carol", null,
+                BigDecimal.ZERO, "CASH", null,
+                List.of(new BillItemRequest("BAR001", 1),
+                        new BillItemRequest("BAR002", 1))));
+
+        // grandTotal = 500 + 1180 = 1680
+        assertThat(res.grandTotal()).isEqualByComparingTo("1680.00");
+        // taxable + cgst + sgst must equal grandTotal exactly
+        BigDecimal reconstructed = res.taxableAmount().add(res.cgst()).add(res.sgst());
+        assertThat(reconstructed).isEqualByComparingTo(res.grandTotal());
+        // cgst + sgst must equal totalGst exactly
+        assertThat(res.cgst().add(res.sgst())).isEqualByComparingTo(res.totalGst());
+    }
+
+    // ── Test 29: 12% GST intra-state — exact values ───────────────────────────────
+    @Test
+    void t29_gst12Percent_exactValues() {
+        product.setSellingPrice(new BigDecimal("1120.00")); // 1120/1.12=1000, gst=120
+        product.setGstRate(new BigDecimal("12"));
+        when(tenantRepository.findById(tenantId)).thenReturn(Optional.of(gstTenant("INTRA")));
+
+        BillResponse res = billService.createBill(new BillRequest("Dave", null,
+                BigDecimal.ZERO, "CASH", null,
+                List.of(new BillItemRequest("BAR001", 1))));
+
+        assertThat(res.taxableAmount()).isEqualByComparingTo("1000.00");
+        assertThat(res.totalGst()).isEqualByComparingTo("120.00");
+        assertThat(res.cgst()).isEqualByComparingTo("60.00");
+        assertThat(res.sgst()).isEqualByComparingTo("60.00");
+        assertThat(res.taxableAmount().add(res.cgst()).add(res.sgst()))
+                .isEqualByComparingTo(res.grandTotal());
     }
 }

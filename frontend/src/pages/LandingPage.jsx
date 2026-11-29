@@ -87,6 +87,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, o
         body: JSON.stringify({
           shopName, subdomain, ownerName, ownerEmail,
           phoneNumber: phone, password, plan: selectedPlan,
+          billingCycle: billingCycle.toUpperCase(),
           customDomain: domainType === 'custom' ? customDomain : null,
           ...paymentData
         })
@@ -109,7 +110,8 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, o
       const pricing = currentPricing();
       const orderRes = await fetch(`${API}/payment/create-order`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: pricing.amount })
+        // Backend computes amount from plan + billingCycle to prevent client-side tampering
+        body: JSON.stringify({ plan: selectedPlan, billingCycle: billingCycle.toUpperCase() })
       });
       const orderData = await orderRes.json();
       if (!orderRes.ok) { setError(orderData.error || 'Could not initiate payment.'); setLoading(false); return; }
@@ -119,7 +121,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, o
         amount: orderData.amount,
         currency: 'INR',
         name: 'theshopclaude',
-        description: `${selectedPlan} Plan — ${pricing.display}/month`,
+        description: `${selectedPlan} Plan — ${pricing.display}${billingCycle === 'yearly' ? '/year (15 months)' : '/month'}`,
         order_id: orderData.razorpayOrderId,
         image: '/logo.png',
         prefill: { name: ownerName, email: ownerEmail, contact: phone },
@@ -145,7 +147,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, o
       const pricing = currentPricing();
       const subRes = await fetch(`${API}/payment/create-subscription`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: selectedPlan })
+        body: JSON.stringify({ plan: selectedPlan, billingCycle: 'MONTHLY' }) // e-mandate is always monthly
       });
       const subData = await subRes.json();
       if (!subRes.ok) { setError(subData.error || 'Could not create subscription.'); setLoading(false); return; }
@@ -154,7 +156,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, o
         key: subData.keyId,
         subscription_id: subData.subscriptionId,
         name: 'theshopclaude',
-        description: `${selectedPlan} Plan — ${pricing.display}/month auto-debit`,
+        description: `ShopClaude Plan — ₹999/month auto-debit`,
         image: '/logo.png',
         prefill: { name: ownerName, email: ownerEmail, contact: phone },
         theme: { color: '#1E3A5F' },
