@@ -41,7 +41,10 @@ public class SecurityConfig {
                         .requestMatchers("/uploads/**").permitAll()
                         .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
                         .requestMatchers("/api/superadmin/**").hasRole("SUPERADMIN")
-                        .anyRequest().authenticated()
+                        // Customer storefront endpoints — CUSTOMER role only
+                        .requestMatchers("/api/customer/**").hasRole("CUSTOMER")
+                        // All remaining endpoints are admin-only (prevents CUSTOMER tokens from accessing admin APIs)
+                        .anyRequest().hasAnyRole("OWNER", "ADMIN", "SUPERADMIN")
                 )
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((req, res, e) ->
