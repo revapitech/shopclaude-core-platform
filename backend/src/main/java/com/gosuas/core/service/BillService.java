@@ -134,12 +134,16 @@ public class BillService {
                     item.setSgst(BigDecimal.ZERO);
                     totalIgst = totalIgst.add(gst);
                 } else {
-                    BigDecimal half = gst.divide(new BigDecimal("2"), 2, RoundingMode.HALF_UP);
-                    item.setCgst(half);
-                    item.setSgst(half);
+                    // Use FLOOR for CGST so that CGST+SGST = exact GST (no phantom paisa).
+                    // e.g. gst=109.37: cgst=54.68, sgst=54.69 → sum=109.37 ✓
+                    // HALF_UP would give cgst=sgst=54.69 → sum=109.38 (invoice won't reconcile).
+                    BigDecimal cgst = gst.divide(new BigDecimal("2"), 2, RoundingMode.FLOOR);
+                    BigDecimal sgst = gst.subtract(cgst);
+                    item.setCgst(cgst);
+                    item.setSgst(sgst);
                     item.setIgst(BigDecimal.ZERO);
-                    totalCgst = totalCgst.add(half);
-                    totalSgst = totalSgst.add(half);
+                    totalCgst = totalCgst.add(cgst);
+                    totalSgst = totalSgst.add(sgst);
                 }
             }
         }
