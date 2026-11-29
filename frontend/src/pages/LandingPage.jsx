@@ -11,18 +11,19 @@ function toSubdomain(name) {
 
 const PLAN_CONFIG = {
   STARTER: {
-    label: 'STARTER',
+    label: 'Basic Plan',
     popular: true,
-    features: ['Only store (online only)', 'Free sub-domain', '2 product photos', 'Normal sale (without labels)'],
+    features: [
+      'Online & offline selling (POS)',
+      'Free sub-domain',
+      'Up to 6 product photos',
+      'Festive sale with shipping labels',
+      'Inventory & stock alerts',
+      'Razorpay payment integration',
+      'Analytics & daily reports',
+    ],
     monthly: { price: '₹999',   display: '₹999',   amount: 999,   period: 'per month' },
-    yearly:  { price: '₹9,588', display: '₹799',   amount: 9588,  period: 'billed ₹9,588/year', save: 'Save 20%' },
-  },
-  PRO: {
-    label: 'PRO',
-    popular: false,
-    features: ['Online & offline selling (POS)', 'Free sub-domain', 'Up to 6 product photos', 'Festive sale with shipping labels'],
-    monthly: { price: '₹1,699',  display: '₹1,699',  amount: 1699,  period: 'per month' },
-    yearly:  { price: '₹16,308', display: '₹1,359',  amount: 16308, period: 'billed ₹16,308/year', save: 'Save 20%' },
+    yearly:  { price: '₹9,588', display: '₹9,588', amount: 9588,  period: '15 months (12 paid + 3 free)', save: '3 Months Free' },
   },
 };
 
@@ -38,7 +39,7 @@ function loadRazorpayScript() {
 }
 
 /* ── Signup multi-step modal ── */
-function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, onSuccess }) {
+function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBillingCycle = 'monthly', onClose, onSuccess }) {
   const [step, setStep] = useState(1);
   const [shopName, setShopName] = useState(initialShopName);
   const [subdomain, setSubdomain] = useState(toSubdomain(initialShopName));
@@ -51,7 +52,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, o
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState(initialPlan in PLAN_CONFIG ? initialPlan : 'STARTER');
-  const [billingCycle, setBillingCycle] = useState('monthly');
+  const [billingCycle, setBillingCycle] = useState(initialBillingCycle);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [createdSubdomain, setCreatedSubdomain] = useState('');
@@ -313,63 +314,43 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, o
           </>
         )}
 
-        {/* ── Step 3: Plan selection + Payment ── */}
+        {/* ── Step 3: Billing cycle + Payment ── */}
         {step === 3 && (
           <>
-            <div className="sc-modal-title">Choose your plan</div>
-            <div className="sc-modal-sub">Step 3 of 3 — Select a plan and complete payment</div>
+            <div className="sc-modal-title">Complete your plan</div>
+            <div className="sc-modal-sub">Step 3 of 3 — Choose billing and complete payment</div>
             {error && <div className="sc-error-box">{error}</div>}
 
             {/* Billing cycle toggle */}
-            <div style={{ display: 'flex', gap: 0, margin: '12px 0 14px', border: '1px solid var(--sc-border)', borderRadius: 8, overflow: 'hidden' }}>
-              {[{ key: 'monthly', label: 'Monthly' }, { key: 'yearly', label: 'Yearly  🏷 Save 20%' }].map(c => (
-                <button key={c.key} type="button" onClick={() => setBillingCycle(c.key)} style={{
-                  flex: 1, padding: '10px', border: 'none', cursor: 'pointer',
-                  background: billingCycle === c.key ? 'var(--sc-purple)' : '#fff',
-                  color: billingCycle === c.key ? '#fff' : '#6B7280',
-                  fontWeight: 600, fontSize: 13
-                }}>
-                  {c.label}
+            <div className="sc-modal-cycle-toggle">
+              <div className="sc-modal-cycle-indicator" style={{ transform: `translateX(${billingCycle === 'yearly' ? '100%' : '0%'})` }} />
+              {[
+                { key: 'monthly', label: 'Monthly',  sub: '₹999 / month' },
+                { key: 'yearly',  label: 'Yearly',   sub: '₹9,588 · 15 months' },
+              ].map(c => (
+                <button key={c.key} type="button" onClick={() => setBillingCycle(c.key)}
+                  className={`sc-modal-cycle-btn${billingCycle === c.key ? ' active' : ''}`}
+                  aria-pressed={billingCycle === c.key}>
+                  <span className="sc-modal-cycle-label">{c.label}</span>
+                  <span className="sc-modal-cycle-sub">{c.sub}</span>
                 </button>
               ))}
             </div>
-
-            {/* Plan picker */}
-            <div style={{ display: 'flex', gap: 8, margin: '0 0 16px' }}>
-              {Object.entries(PLAN_CONFIG).map(([key, p]) => {
-                const pricing = p[billingCycle];
-                return (
-                  <button key={key} type="button" onClick={() => setSelectedPlan(key)} style={{
-                    flex: 1, padding: '10px 6px', border: `2px solid ${selectedPlan === key ? 'var(--sc-purple)' : 'var(--sc-border)'}`,
-                    borderRadius: 8, background: selectedPlan === key ? 'var(--sc-purple-light)' : '#fff',
-                    cursor: 'pointer', textAlign: 'center', transition: 'all 0.15s'
-                  }}>
-                    {p.popular && <div style={{ fontSize: 9, background: 'var(--sc-orange)', color: '#fff', borderRadius: 4, padding: '1px 6px', marginBottom: 3, display: 'inline-block' }}>POPULAR</div>}
-                    <div style={{ fontSize: 11, fontWeight: 700, color: selectedPlan === key ? 'var(--sc-purple)' : '#6B7280', letterSpacing: 1 }}>{p.label}</div>
-                    <div style={{ fontSize: 17, fontWeight: 900, color: selectedPlan === key ? 'var(--sc-purple)' : '#111', margin: '2px 0' }}>{pricing.display}</div>
-                    <div style={{ fontSize: 10, color: '#9CA3AF' }}>/mo</div>
-                    {billingCycle === 'yearly' && <div style={{ fontSize: 10, color: 'var(--sc-orange)', fontWeight: 600 }}>{pricing.save}</div>}
-                  </button>
-                );
-              })}
-            </div>
+            {billingCycle === 'yearly' && (
+              <div className="sc-modal-free-note">Pay for 12 months — get 3 months free (15 months total access)</div>
+            )}
 
             {/* Summary */}
-            <div style={{ background: '#F9FAFB', border: '1px solid var(--sc-border)', borderRadius: 8, padding: '12px 14px', marginBottom: 14 }}>
-              <div style={{ fontSize: 13, color: '#374151', fontWeight: 600, marginBottom: 3 }}>
-                {PLAN_CONFIG[selectedPlan].label} — {billingCycle === 'yearly'
-                  ? `${currentPricing().price}/year (${currentPricing().display}/mo)`
-                  : `${currentPricing().price}/month`}
+            <div className="sc-modal-plan-summary">
+              <div className="sc-modal-plan-name">Basic Plan</div>
+              <div className="sc-modal-plan-price">
+                {billingCycle === 'monthly' ? '₹999' : '₹9,588'}
+                <span>{billingCycle === 'monthly' ? ' / month' : ' / year'}</span>
               </div>
-              <div style={{ fontSize: 12, color: '#6B7280' }}>Secure payment via Razorpay. Cancel anytime.</div>
             </div>
 
-            <button onClick={handlePayNow} disabled={loading} style={{
-              width: '100%', padding: '13px', marginBottom: 10,
-              background: 'var(--sc-purple)', color: '#fff', border: 'none',
-              borderRadius: 8, fontSize: 15, fontWeight: 700, cursor: 'pointer'
-            }}>
-              {loading ? 'Processing…' : `💳 Pay ${currentPricing().price} Now`}
+            <button onClick={handlePayNow} disabled={loading} className="sc-modal-pay-btn">
+              {loading ? 'Processing…' : `Pay ${billingCycle === 'monthly' ? '₹999' : '₹9,588'} →`}
             </button>
 
             {billingCycle === 'monthly' && (
@@ -379,7 +360,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', onClose, o
                 border: '2px solid var(--sc-purple)',
                 borderRadius: 8, fontSize: 14, fontWeight: 600, cursor: 'pointer'
               }}>
-                {loading ? 'Processing…' : `🔄 Set up ${currentPricing().price}/month Auto-Pay (e-Mandate)`}
+                {loading ? 'Processing…' : 'Set up ₹999/month Auto-Pay (e-Mandate)'}
               </button>
             )}
 
@@ -862,8 +843,26 @@ export default function LandingPage({ onSignIn = null }) {
   const [heroShopName, setHeroShopName] = useState('');
   const [signupPlan, setSignupPlan] = useState('STARTER');
   const [pricingCycle, setPricingCycle] = useState('monthly');
+  const pricingRef = useRef(null);
+  const [pricingVisible, setPricingVisible] = useState(false);
 
-  const openSignup = (name = '', plan = 'STARTER') => { setHeroShopName(name); setSignupPlan(plan); setShowSignup(true); setShowSignin(false); };
+  useEffect(() => {
+    const el = pricingRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { setPricingVisible(true); obs.disconnect(); }
+    }, { threshold: 0.1 });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  const openSignup = (name = '', plan = 'STARTER', cycle = null) => {
+    setHeroShopName(name);
+    setSignupPlan(plan);
+    if (cycle) setPricingCycle(cycle);
+    setShowSignup(true);
+    setShowSignin(false);
+  };
   // When onSignIn is provided (tenant/localhost context), navigate directly to the
   // full-page Welcome Back login instead of opening the modal overlay.
   const openSignin = () => {
@@ -901,22 +900,7 @@ export default function LandingPage({ onSignIn = null }) {
     { num: 3, icon: '🚀', title: 'Start selling', desc: 'Bill at the counter, sell online, track everything.' },
   ];
 
-  const plans = [
-    {
-      name: 'STARTER',
-      popular: true,
-      features: ['Only store (online only)', 'Free sub-domain', '2 product photos', 'Normal sale (without labels)'],
-      monthly: { price: '₹999',   display: '₹999' },
-      yearly:  { price: '₹9,588', display: '₹799' },
-    },
-    {
-      name: 'PRO',
-      popular: false,
-      features: ['Online & offline selling (POS)', 'Free sub-domain', 'Up to 6 product photos', 'Festive sale with shipping labels'],
-      monthly: { price: '₹1,699',  display: '₹1,699' },
-      yearly:  { price: '₹16,308', display: '₹1,359' },
-    },
-  ];
+  const basicPlanFeatures = PLAN_CONFIG.STARTER.features;
 
   return (
     <div className="sc-page">
@@ -999,54 +983,85 @@ export default function LandingPage({ onSignIn = null }) {
       </section>
 
       {/* Pricing */}
-      <section className="sc-section sc-section-center" id="sc-pricing">
-        <div className="sc-section-tag">Transparent pricing</div>
-        <div className="sc-section-title">Simple, honest pricing</div>
-        <div className="sc-section-sub">No hidden fees. Cancel anytime.</div>
+      <section className="sc-pricing-section sc-section-center" id="sc-pricing" ref={pricingRef}>
+        <div className="sc-pricing-bg-glow" />
+        <div className="sc-section-tag sc-pricing-tag">Transparent pricing</div>
+        <div className="sc-section-title sc-pricing-title">One Plan. Everything Included.</div>
+        <div className="sc-section-sub">No hidden fees. No complex tiers. One powerful plan built for Indian retail.</div>
 
-        {/* Monthly / Yearly tabs */}
-        <div style={{ display: 'inline-flex', border: '1px solid var(--sc-border)', borderRadius: 30, overflow: 'hidden', marginBottom: 40, background: '#fff' }}>
-          {[{ key: 'monthly', label: 'Monthly Plan' }, { key: 'yearly', label: 'Yearly Plan  🏷 Save 20%' }].map(c => (
-            <button key={c.key} type="button" onClick={() => setPricingCycle(c.key)} style={{
-              padding: '10px 28px', border: 'none', cursor: 'pointer',
-              background: pricingCycle === c.key ? 'var(--sc-purple)' : 'transparent',
-              color: pricingCycle === c.key ? '#fff' : '#6B7280',
-              fontWeight: 600, fontSize: 14, borderRadius: 30,
-              transition: 'all 0.2s'
-            }}>
-              {c.label}
+        {/* Billing cycle toggle */}
+        <div className={`sc-pricing-toggle-wrap${pricingVisible ? ' sc-pricing-visible' : ''}`}>
+          <div className="sc-pricing-toggle" role="group" aria-label="Billing cycle">
+            <div className="sc-pricing-toggle-indicator" style={{ transform: `translateX(${pricingCycle === 'yearly' ? '100%' : '0%'})` }} />
+            <button
+              className={`sc-pricing-toggle-btn${pricingCycle === 'monthly' ? ' active' : ''}`}
+              type="button" onClick={() => setPricingCycle('monthly')}
+              aria-pressed={pricingCycle === 'monthly'}>
+              Monthly
             </button>
-          ))}
+            <button
+              className={`sc-pricing-toggle-btn${pricingCycle === 'yearly' ? ' active' : ''}`}
+              type="button" onClick={() => setPricingCycle('yearly')}
+              aria-pressed={pricingCycle === 'yearly'}>
+              Yearly
+              <span className="sc-toggle-save-chip">3 Months Free</span>
+            </button>
+          </div>
         </div>
 
-        <div className="sc-plans">
-          {plans.map(p => {
-            const pricing = p[pricingCycle];
-            return (
-              <div className={`sc-plan ${p.popular ? 'sc-plan-popular' : ''}`} key={p.name}>
-                {p.popular && <div className="sc-plan-badge">Most Popular</div>}
-                <div className="sc-plan-name">{p.name}</div>
-                <div className="sc-plan-price">
-                  {pricing.display}<span>/mo</span>
-                </div>
-                {pricingCycle === 'yearly' && (
-                  <div style={{ fontSize: 12, color: '#6B7280', marginBottom: 2 }}>billed {pricing.price}/year</div>
-                )}
-                <div className="sc-plan-period">
-                  {pricingCycle === 'monthly' ? 'per month' : 'Save 20% vs monthly'}
-                </div>
-                <ul className="sc-plan-features">
-                  {p.features.map(f => <li key={f}><span className="sc-check">✓</span>{f}</li>)}
-                </ul>
-                <button
-                  className={p.popular ? 'sc-btn-purple' : 'sc-btn-outline'}
-                  style={{ width: '100%', padding: '11px' }}
-                  onClick={() => openSignup('', p.name)}>
-                  {`Get ${p.name}`}
-                </button>
+        {/* Pricing card */}
+        <div className={`sc-pricing-card-wrap${pricingVisible ? ' sc-pricing-visible' : ''}`}>
+          <div className="sc-pricing-card">
+            <div className="sc-card-glow" />
+
+            <div className="sc-pricing-plan-badge">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              Basic Plan
+            </div>
+
+            <div className="sc-pricing-price-wrap">
+              <div className="sc-pricing-currency">₹</div>
+              <div className="sc-pricing-amount" key={pricingCycle}>
+                {pricingCycle === 'monthly' ? '999' : '9,588'}
               </div>
-            );
-          })}
+            </div>
+            <div className="sc-pricing-billing-info">
+              {pricingCycle === 'monthly' ? 'Billed monthly · 1 month access' : 'Billed annually · upfront payment'}
+            </div>
+
+            {pricingCycle === 'yearly' && (
+              <>
+                <div className="sc-pricing-free-badge">
+                  <span className="sc-free-glow-dot" />
+                  3 Months Free · 15 Months Total Access
+                </div>
+                <div className="sc-pricing-free-note">Pay for 12 months and get 3 additional months at no cost</div>
+              </>
+            )}
+
+            <div className="sc-pricing-divider" />
+
+            <ul className="sc-pricing-features-new">
+              {basicPlanFeatures.map(f => (
+                <li key={f}>
+                  <span className="sc-feat-check" aria-hidden="true">
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  {f}
+                </li>
+              ))}
+            </ul>
+
+            <button className="sc-pricing-cta" onClick={() => openSignup('', 'STARTER', pricingCycle)}>
+              Get Started
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            </button>
+
+            <div className="sc-pricing-trust">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              Secure payment via Razorpay · Cancel anytime
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1099,6 +1114,7 @@ export default function LandingPage({ onSignIn = null }) {
         <SignupModal
           initialShopName={heroShopName}
           initialPlan={signupPlan}
+          initialBillingCycle={pricingCycle}
           onClose={handleModalClose}
           onSuccess={() => {}}
         />
