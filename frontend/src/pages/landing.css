@@ -671,7 +671,8 @@
 }
 .sc-pricing-toggle-wrap.sc-pricing-visible { opacity: 1; transform: translateY(0); }
 .sc-pricing-toggle {
-  display: inline-flex; position: relative;
+  display: inline-grid; grid-template-columns: 1fr 1fr;
+  position: relative;
   background: #F7F4F5; border: 1px solid #E8D8DC;
   border-radius: 50px; padding: 4px; margin-bottom: 48px;
 }
@@ -685,7 +686,7 @@
 }
 .sc-pricing-toggle-btn {
   position: relative; z-index: 1;
-  display: inline-flex; align-items: center; gap: 8px;
+  display: flex; justify-content: center; align-items: center; gap: 8px;
   padding: 11px 32px; border: none; background: transparent;
   font-size: 14px; font-weight: 600; cursor: pointer;
   border-radius: 50px; white-space: nowrap;
