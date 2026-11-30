@@ -11,6 +11,7 @@ const API     = import.meta.env.VITE_API_URL     ?? 'http://localhost:8080/gosua
 const BACKEND = import.meta.env.VITE_BACKEND_URL ?? API.replace(/\/api$/, '');
 
 import { getSubdomain, isLoopbackHost } from './utils/getSubdomain.js';
+import { planExpiredRedirect } from './utils/subscriptionGuard.js';
 
 function maxPhotosForPlan(plan) {
   return plan === 'PRO' ? 6 : 2; // STARTER (₹999) → 2, PRO (₹1,699) → 6, FREE defaults to 2
@@ -80,6 +81,12 @@ axios.interceptors.response.use(
         const token = localStorage.getItem('gosuas_token');
         if (token) { localStorage.removeItem('gosuas_token'); window.location.reload(); }
       }
+    }
+    // 402 PLAN_EXPIRED — keep the session alive, redirect to plan renewal page.
+    // planExpiredRedirect() returns '#plan' only for PLAN_EXPIRED; null for all other 402s.
+    const subscriptionRedirect = planExpiredRedirect(err);
+    if (subscriptionRedirect !== null && window.location.hash !== subscriptionRedirect) {
+      window.location.hash = subscriptionRedirect;
     }
     return Promise.reject(err);
   }
@@ -538,7 +545,7 @@ function Login({ onLogin }) {
   return (
     <div style={{minHeight:'100vh',display:'flex',margin:0,padding:0,fontFamily:'Inter,system-ui,sans-serif'}}>
       {/* ── Left: animated slider panel ── */}
-      <div style={{flex:1,background:'linear-gradient(145deg,#0A1628 0%,#1E3A5F 55%,#0D2240 100%)',display:'flex',flexDirection:'column',position:'relative',overflow:'hidden'}}>
+      <div style={{flex:1,background:'linear-gradient(145deg,#1A0610 0%,#2D0B1A 55%,#3D0F22 100%)',display:'flex',flexDirection:'column',position:'relative',overflow:'hidden'}}>
         {/* Orbs */}
         <div style={{position:'absolute',width:480,height:480,borderRadius:'50%',background:'rgba(245,151,30,0.12)',filter:'blur(100px)',top:-140,right:-80,pointerEvents:'none'}} />
         <div style={{position:'absolute',width:280,height:280,borderRadius:'50%',background:'rgba(99,102,241,0.13)',filter:'blur(80px)',bottom:-70,left:-50,pointerEvents:'none'}} />
@@ -599,7 +606,7 @@ function Login({ onLogin }) {
             </button>
           </form>
           <div style={{marginTop:28,textAlign:'center',fontSize:12,color:'#9ca3af'}}>
-            Powered by <span style={{color:'#1E3A5F',fontWeight:700}}>theshopclaude</span>
+            Powered by <span style={{color:'var(--burgundy)',fontWeight:700}}>theshopclaude</span>
           </div>
         </div>
       </div>
@@ -1404,7 +1411,7 @@ function BarChart({ data }) {
         const y  = pT + H - bH;
         return (
           <g key={i}>
-            <rect x={x} y={y} width={barW} height={bH} fill="#1E3A5F" rx="3" opacity={bH ? 1 : 0.15}/>
+            <rect x={x} y={y} width={barW} height={bH} fill="#7B1D3A" rx="3" opacity={bH ? 1 : 0.15}/>
             <text x={x+barW/2} y={pT+H+14} textAnchor="middle" fontSize="8.5" fill="#888">{d.label}</text>
             {d.value > 0 && (
               <text x={x+barW/2} y={y-5} textAnchor="middle" fontSize="8" fill="#444">
@@ -1574,7 +1581,7 @@ function PdfStorePage({ tenantInfo }) {
       <div style={{display:'flex',gap:4,marginBottom:20,borderBottom:'2px solid #e5e7eb'}}>
         {[['products','📄 My PDFs'],['orders','📦 Orders']].map(([k,l]) => (
           <button key={k} onClick={() => setTab(k)}
-            style={{padding:'8px 18px',fontSize:13,fontWeight:600,border:'none',cursor:'pointer',borderBottom:`2px solid ${tab===k?'#1E3A5F':'transparent'}`,marginBottom:-2,background:'none',color:tab===k?'#1E3A5F':'#6b7280'}}>
+            style={{padding:'8px 18px',fontSize:13,fontWeight:600,border:'none',cursor:'pointer',borderBottom:`2px solid ${tab===k?'var(--burgundy)':'transparent'}`,marginBottom:-2,background:'none',color:tab===k?'var(--burgundy)':'#6b7280'}}>
             {l}
           </button>
         ))}
@@ -1599,7 +1606,7 @@ function PdfStorePage({ tenantInfo }) {
                     <div style={{display:'flex',gap:6}}>
                       {dp.passwordProtected && <span title="Password protected" style={{fontSize:14}}>🔑</span>}
                       <button onClick={() => toggleActive(dp)}
-                        style={{fontSize:11,padding:'4px 10px',borderRadius:6,border:`1px solid ${dp.active?'#d1d5db':'#1E3A5F'}`,background:dp.active?'#f9fafb':'#1E3A5F',color:dp.active?'#374151':'#fff',cursor:'pointer',fontWeight:600}}>
+                        style={{fontSize:11,padding:'4px 10px',borderRadius:6,border:`1px solid ${dp.active?'#d1d5db':'var(--burgundy)'}`,background:dp.active?'#f9fafb':'var(--burgundy)',color:dp.active?'#374151':'#fff',cursor:'pointer',fontWeight:600}}>
                         {dp.active ? 'Deactivate' : 'Activate'}
                       </button>
                     </div>
@@ -1646,7 +1653,7 @@ function PdfStorePage({ tenantInfo }) {
                         <td style={{padding:'10px 12px'}}>
                           <button onClick={() => printShippingLabel(o)}
                             title="Print Shipping Label"
-                            style={{background:'#1E3A5F',color:'#fff',border:'none',borderRadius:7,padding:'5px 10px',fontSize:12,cursor:'pointer',whiteSpace:'nowrap'}}>
+                            style={{background:'var(--burgundy)',color:'#fff',border:'none',borderRadius:7,padding:'5px 10px',fontSize:12,cursor:'pointer',whiteSpace:'nowrap'}}>
                             🖨 Label
                           </button>
                         </td>
@@ -1670,7 +1677,7 @@ function PdfStorePage({ tenantInfo }) {
                 <div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:6}}>
                   {EMOJIS.map(em => (
                     <button key={em} type="button" onClick={() => setUploadForm(f => ({...f, coverEmoji: em}))}
-                      style={{width:36,height:36,borderRadius:8,border:`2px solid ${uploadForm.coverEmoji===em?'#1E3A5F':'#e5e7eb'}`,background:uploadForm.coverEmoji===em?'#EFF6FF':'#fff',fontSize:18,cursor:'pointer'}}>
+                      style={{width:36,height:36,borderRadius:8,border:`2px solid ${uploadForm.coverEmoji===em?'var(--burgundy)':'#e5e7eb'}`,background:uploadForm.coverEmoji===em?'var(--burgundy-l)':'#fff',fontSize:18,cursor:'pointer'}}>
                       {em}
                     </button>
                   ))}
@@ -1927,14 +1934,19 @@ function App() {
 
   const logoSrc = tenantInfo?.logoUrl ? `${BACKEND}${tenantInfo.logoUrl}` : '/logo.png';
 
-  const UPGRADE_PLAN_PRICES = { STARTER: 999, PRO: 1699 }; // ₹/month, matches PLAN_CONFIG on the landing page
+  // Pricing for plan upgrades. Backend is the source of truth for amounts (server computes paise).
+  const PLAN_PRICING = {
+    MONTHLY: { label: '₹999',   period: 'per month',  months: 1  },
+    YEARLY:  { label: '₹9,588', period: 'per year',   months: 15, save: '3 months free' },
+  };
 
-  const upgradeToPlan = async (targetPlan) => {
+  const upgradeToPlan = async (billingCycle) => {
+    if (!PLAN_PRICING[billingCycle]) return;
     setUpgradeError('');
-    setUpgradingPlan(targetPlan);
+    setUpgradingPlan(billingCycle);
     try {
-      const amount = UPGRADE_PLAN_PRICES[targetPlan];
-      const rpRes = await axios.post(`${API}/payment/create-order`, { amount });
+      // Backend determines the amount based on plan + billingCycle (client cannot supply a custom price)
+      const rpRes = await axios.post(`${API}/payment/create-order`, { plan: 'STARTER', billingCycle });
       const { razorpayOrderId, amount: amountPaise, keyId } = rpRes.data;
 
       const scriptLoaded = await new Promise(resolve => {
@@ -1952,14 +1964,15 @@ function App() {
         amount: amountPaise,
         currency: 'INR',
         name: tenantInfo?.name || 'ShopClaude',
-        description: `Upgrade to ${targetPlan} plan`,
+        description: billingCycle === 'YEARLY' ? 'ShopClaude Yearly Plan (15 months)' : 'ShopClaude Monthly Plan',
         order_id: razorpayOrderId,
         prefill: { name: tenantInfo?.name || '', contact: tenantInfo?.phoneNumber || '' },
-        theme: { color: '#1E3A5F' },
+        theme: { color: '#7B1D3A' },
         handler: async (response) => {
           try {
             const res = await axios.post(`${API}/tenant/upgrade-plan`, {
-              plan: targetPlan,
+              plan: 'STARTER',
+              billingCycle,
               razorpayOrderId: response.razorpay_order_id,
               razorpayPaymentId: response.razorpay_payment_id,
               razorpaySignature: response.razorpay_signature,
@@ -3116,7 +3129,7 @@ function App() {
             {tenantInfo?.logoUrl
               ? <img src={logoSrc} alt="logo" className="sidebar-logo-img"
                   onError={e => { e.currentTarget.onerror = null; e.currentTarget.style.display = 'none'; }} />
-              : <div className="sidebar-logo-img" style={{display:'flex',alignItems:'center',justifyContent:'center',fontSize:24,background:'rgba(255,255,255,0.15)'}}>🏪</div>
+              : <div className="sidebar-logo-img" style={{display:'flex',alignItems:'center',justifyContent:'center',background:'rgba(255,255,255,0.15)'}}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.7)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg></div>
             }
             <button title="Edit shop name & logo" onClick={() => { setShopEditModal({name: tenantInfo?.name || '', address: tenantInfo?.shopAddress || '', phoneNumber: tenantInfo?.phoneNumber || '', bankAccountNumber: tenantInfo?.bankAccountNumber || '', confirmBankAccountNumber: tenantInfo?.bankAccountNumber || '', bankAccountHolderName: tenantInfo?.bankAccountHolderName || '', bankIfscCode: tenantInfo?.bankIfscCode || '', bankBranchName: tenantInfo?.bankBranchName || '', razorpayMerchantKeyId: tenantInfo?.razorpayMerchantKeyId || '', razorpayMerchantKeySecret: '', gstin: tenantInfo?.gstin || '', gstRegistered: tenantInfo?.gstRegistered || false, supplyType: tenantInfo?.supplyType || 'INTRA'}); setRzpHelpOpen(false); setShopLogoFile(null); setShopLogoPreview(null); }}
               style={{position:'absolute',bottom:-4,right:-4,width:20,height:20,background:'#fff',border:'1.5px solid #d1d5db',borderRadius:'50%',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,padding:0,lineHeight:1}}>
@@ -3134,57 +3147,74 @@ function App() {
             <div style={{fontWeight:700,color:'#78350F',marginBottom:3}}>⚠ Local dev environment</div>
             <div style={{color:'#92400E',marginBottom:6}}>Products saved here go to your <strong>local database</strong> and will <strong>not</strong> appear on your live storefront.</div>
             <a href={'https://' + getSubdomain() + '.theshopclaude.com'} target="_blank" rel="noreferrer"
-              style={{color:'#1D4ED8',fontWeight:600,textDecoration:'none',fontSize:11.5}}>
+              style={{color:'var(--burgundy)',fontWeight:600,textDecoration:'none',fontSize:11.5}}>
               → Manage production store
             </a>
           </div>
         )}
 
         <div className="sidebar-nav">
+          <span className="nav-group-label">Overview</span>
           <button className={`nav-item ${activePage==='home'?'nav-active':''}`} onClick={() => { setActivePage('home'); setSidebarOpen(false); }} data-label="Home" title="Home">
-            <span className="nav-icon">🏠</span><span className="nav-label"> Home</span>
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></span>
+            <span className="nav-label">Home</span>
           </button>
           <button className={`nav-item ${activePage==='reports'?'nav-active':''}`} onClick={() => { setActivePage('reports'); setSidebarOpen(false); }} data-label="Reports" title="Reports">
-            <span className="nav-icon">📊</span><span className="nav-label"> Reports</span>
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span>
+            <span className="nav-label">Reports</span>
           </button>
+          <span className="nav-group-label">Commerce</span>
           <button className={`nav-item ${activePage==='orders'?'nav-active':''}`} onClick={() => { setActivePage('orders'); setSidebarOpen(false); }} data-label="Orders" title="Orders">
-            <span className="nav-icon">🛒</span><span className="nav-label"> Orders</span>
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 01-8 0"/></svg></span>
+            <span className="nav-label">Orders</span>
           </button>
           <button className={`nav-item ${activePage==='customers'?'nav-active':''}`} onClick={() => { setActivePage('customers'); setSidebarOpen(false); }} data-label="Customer Data" title="Customer Data">
-            <span className="nav-icon">👥</span><span className="nav-label"> Customer Data</span>
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg></span>
+            <span className="nav-label">Customers</span>
+          </button>
+          <span className="nav-group-label">Inventory</span>
+          <button className={`nav-item ${activePage==='alerts'?'nav-active':''}`} onClick={() => { setActivePage('alerts'); setSidebarOpen(false); }} data-label="Stock Alerts" title="Stock Alerts">
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg></span>
+            <span className="nav-label">Stock Alerts</span>
+            {lowStockItems.length > 0 && <span className="alert-count-badge nav-badge" style={{marginLeft:6}}>{lowStockItems.length}</span>}
+          </button>
+          <button className={`nav-item ${activePage==='print-labels'?'nav-active':''}`} onClick={() => { setActivePage('print-labels'); setSidebarOpen(false); setBulkSelectedIds(new Set()); }} data-label="Print Labels" title="Print Labels">
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg></span>
+            <span className="nav-label">Print Labels</span>
+          </button>
+          <span className="nav-group-label">Operations</span>
+          <button className={`nav-item ${activePage==='returns'?'nav-active':''}`} onClick={() => { setActivePage('returns'); setSidebarOpen(false); }} data-label="Sales Returns" title="Sales Returns">
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 102.13-9.36L1 10"/></svg></span>
+            <span className="nav-label">Sales Returns</span>
+          </button>
+          <button className={`nav-item ${activePage==='damage'?'nav-active':''}`} onClick={() => { setActivePage('damage'); setSidebarOpen(false); }} data-label="Damage Stock" title="Damage Stock">
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span>
+            <span className="nav-label">Damage Stock</span>
+          </button>
+          <button className={`nav-item ${activePage==='expenses'?'nav-active':''}`} onClick={() => { setActivePage('expenses'); setSidebarOpen(false); }} data-label="Expenses" title="Expenses">
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg></span>
+            <span className="nav-label">Expenses</span>
+          </button>
+          <button className={`nav-item ${activePage==='offers'?'nav-active':''}`} onClick={() => { setActivePage('offers'); setSidebarOpen(false); }} data-label="Offers & Combos" title="Offers & Combos">
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></span>
+            <span className="nav-label">Offers &amp; Combos</span>
+          </button>
+          <span className="nav-group-label">Account</span>
+          <button className={`nav-item ${activePage==='plan'?'nav-active':''}`} onClick={() => { setActivePage('plan'); setSidebarOpen(false); }} data-label="My Plan" title="My Plan">
+            <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg></span>
+            <span className="nav-label">My Plan</span>
           </button>
           {tenantInfo?.subdomain === 'gosuas' && (
             <button className={`nav-item ${activePage==='rental'?'nav-active':''}`} onClick={() => { setActivePage('rental'); setSidebarOpen(false); }} data-label="Rental" title="Rental">
-              <span className="nav-icon">🔑</span><span className="nav-label"> Rental</span>
+              <span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 11-7.778 7.778 5.5 5.5 0 017.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg></span>
+              <span className="nav-label">Rental</span>
             </button>
           )}
-          <button className={`nav-item ${activePage==='alerts'?'nav-active':''}`} onClick={() => { setActivePage('alerts'); setSidebarOpen(false); }} data-label="Stock Alerts" title="Stock Alerts">
-            <span className="nav-icon">⚠</span><span className="nav-label"> Stock Alerts</span>
-            {lowStockItems.length > 0 && <span className="alert-count-badge nav-badge" style={{marginLeft:6}}>{lowStockItems.length}</span>}
-          </button>
-          <button className={`nav-item ${activePage==='plan'?'nav-active':''}`} onClick={() => { setActivePage('plan'); setSidebarOpen(false); }} data-label="My Plan" title="My Plan">
-            <span className="nav-icon">💎</span><span className="nav-label"> My Plan</span>
-          </button>
-          <button className={`nav-item ${activePage==='returns'?'nav-active':''}`} onClick={() => { setActivePage('returns'); setSidebarOpen(false); }} data-label="Sales Returns" title="Sales Returns">
-            <span className="nav-icon">🔄</span><span className="nav-label"> Sales Returns</span>
-          </button>
-          <button className={`nav-item ${activePage==='damage'?'nav-active':''}`} onClick={() => { setActivePage('damage'); setSidebarOpen(false); }} data-label="Damage Stock" title="Damage Stock">
-            <span className="nav-icon">🗑</span><span className="nav-label"> Damage Stock</span>
-          </button>
-          <button className={`nav-item ${activePage==='expenses'?'nav-active':''}`} onClick={() => { setActivePage('expenses'); setSidebarOpen(false); }} data-label="Expenses" title="Expenses">
-            <span className="nav-icon">💸</span><span className="nav-label"> Expenses</span>
-          </button>
-          <button className={`nav-item ${activePage==='offers'?'nav-active':''}`} onClick={() => { setActivePage('offers'); setSidebarOpen(false); }} data-label="Offers &amp; Combos" title="Offers & Combos">
-            <span className="nav-icon">🎁</span><span className="nav-label"> Offers &amp; Combos</span>
-          </button>
-          <button className={`nav-item ${activePage==='print-labels'?'nav-active':''}`} onClick={() => { setActivePage('print-labels'); setSidebarOpen(false); setBulkSelectedIds(new Set()); }} data-label="Print Labels" title="Print Labels">
-            <span className="nav-icon">🏷</span><span className="nav-label"> Print Labels</span>
-          </button>
         </div>
 
         {lowStockItems.length > 0 && (
           <div className="sidebar-alerts">
-            <div className="sidebar-alert-title">⚠ Stock Alerts <span className="alert-count-badge">{lowStockItems.length}</span></div>
+            <div className="sidebar-alert-title"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{flexShrink:0}}><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> Stock Alerts <span className="alert-count-badge">{lowStockItems.length}</span></div>
             {criticalItems.slice(0,3).map(p => (
               <div key={p.id} className="sb-alert-item sb-critical">
                 <span className="sb-alert-name">{p.name}{variantLabel(p) ? ` (${variantLabel(p)})` : ''}</span>
@@ -3201,7 +3231,7 @@ function App() {
           </div>
         )}
 
-        <button className="sidebar-logout" onClick={() => { handleLogout(); setSidebarOpen(false); }} title="Logout"><span className="nav-icon">⏻</span><span className="nav-label"> Logout</span></button>
+        <button className="sidebar-logout" onClick={() => { handleLogout(); setSidebarOpen(false); }} title="Logout"><span className="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></span><span className="nav-label">Logout</span></button>
       </nav>
 
       {/* ── Main area ── */}
@@ -3210,7 +3240,10 @@ function App() {
         {/* Top header bar */}
         <div className="top-header">
           <button className="hamburger-btn" onClick={e => { e.stopPropagation(); setSidebarOpen(o => !o); }}>
-            {sidebarOpen ? '✕' : '☰'}
+            {sidebarOpen
+              ? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              : <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            }
           </button>
           <button className="sidebar-toggle-btn" onClick={toggleSidebarCollapse} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
             {sidebarCollapsed ? (
@@ -3231,12 +3264,12 @@ function App() {
           <div className="header-right" onClick={e => e.stopPropagation()}>
             <a href={`https://${tenantInfo?.subdomain ?? getSubdomain()}.theshopclaude.com/shops`} target="_blank" rel="noreferrer"
               title="Visit your store"
-              style={{display:'flex',alignItems:'center',justifyContent:'center',width:36,height:36,borderRadius:10,background:'#EFF6FF',border:'1.5px solid #BFDBFE',textDecoration:'none',fontSize:18,flexShrink:0}}>
-              🏪
+              className="header-icon-btn">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg>
             </a>
             <div className="notif-wrap">
               <button className="notif-btn" onClick={() => setShowNotif(s => !s)}>
-                🔔
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>
                 {lowStockItems.length > 0 && (
                   <span className={`notif-badge ${criticalItems.length > 0 ? 'badge-critical' : 'badge-warning'}`}>
                     {lowStockItems.length}
@@ -3248,7 +3281,7 @@ function App() {
                   <div className="notif-hdr">Stock Alerts</div>
                   {lowStockItems.length === 0 && <div className="notif-empty">✓ All items are well-stocked</div>}
                   {criticalItems.length > 0 && <>
-                    <div className="notif-section-lbl critical-lbl">🔴 Out of Stock</div>
+                    <div className="notif-section-lbl critical-lbl">Out of Stock</div>
                     {criticalItems.map(p => (
                       <div key={p.id} className="notif-row">
                         <span>{p.name}{variantLabel(p) ? ` (${variantLabel(p)})` : ''}</span>
@@ -3257,7 +3290,7 @@ function App() {
                     ))}
                   </>}
                   {warningItems.length > 0 && <>
-                    <div className="notif-section-lbl warning-lbl">🟠 Low Stock (&lt;5 units)</div>
+                    <div className="notif-section-lbl warning-lbl">Low Stock (&lt;5 units)</div>
                     {warningItems.map(p => (
                       <div key={p.id} className="notif-row">
                         <span>{p.name}{variantLabel(p) ? ` (${variantLabel(p)})` : ''}</span>
@@ -3273,6 +3306,67 @@ function App() {
 
         {/* ── HOME PAGE ── */}
         {activePage === 'home' && <div className="page-content">
+
+        {/* Dashboard welcome + stats */}
+        {(() => {
+          const todayStr = new Date().toISOString().slice(0,10);
+          const todayBills = bills.filter(b => (b.billDate || '').slice(0,10) === todayStr);
+          const todayRevenue = todayBills.reduce((s, b) => s + Number(b.grandTotal || 0), 0);
+          const shopName = tenantInfo?.name || getSubdomain().replace(/[-_]/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+          const storeUrl = `https://${tenantInfo?.subdomain ?? getSubdomain()}.theshopclaude.com/shops`;
+          return (
+            <>
+              <div className="dash-welcome">
+                <div className="dash-welcome-text">
+                  <div className="dash-welcome-greeting">Welcome back</div>
+                  <div className="dash-welcome-name">{shopName}</div>
+                  {tenantInfo?.plan && <div className="dash-welcome-plan"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg> {tenantInfo.plan} Plan</div>}
+                </div>
+                <div className="dash-welcome-actions">
+                  <a href={storeUrl} target="_blank" rel="noreferrer" className="dash-storefront-btn">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg>
+                    View Storefront
+                  </a>
+                </div>
+              </div>
+              <div className="dash-stats">
+                <div className="dash-stat-tile">
+                  <div className="dash-stat-icon dash-stat-icon--revenue"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--burgundy)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg></div>
+                  <div className="dash-stat-body">
+                    <div className="dash-stat-value">₹{Number(todayRevenue).toLocaleString('en-IN',{maximumFractionDigits:0})}</div>
+                    <div className="dash-stat-label">Today's Revenue</div>
+                    <div className="dash-stat-sub">{todayBills.length} bill{todayBills.length !== 1 ? 's' : ''} today</div>
+                  </div>
+                </div>
+                <div className="dash-stat-tile">
+                  <div className="dash-stat-icon dash-stat-icon--bills"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--c-teal)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg></div>
+                  <div className="dash-stat-body">
+                    <div className="dash-stat-value">{bills.length.toLocaleString('en-IN')}</div>
+                    <div className="dash-stat-label">Total Bills</div>
+                    <div className="dash-stat-sub">all time</div>
+                  </div>
+                </div>
+                <div className="dash-stat-tile">
+                  <div className="dash-stat-icon dash-stat-icon--products"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--c-amber)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="16.5" y1="9.4" x2="7.5" y2="4.21"/><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 002 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></div>
+                  <div className="dash-stat-body">
+                    <div className="dash-stat-value">{products.length.toLocaleString('en-IN')}</div>
+                    <div className="dash-stat-label">Products</div>
+                    <div className="dash-stat-sub">{products.filter(p => (p.stockQty ?? 0) > 0).length} in stock</div>
+                  </div>
+                </div>
+                <div className={`dash-stat-tile${lowStockItems.length > 0 ? ' dash-stat-tile--alert' : ''}`}>
+                  <div className="dash-stat-icon dash-stat-icon--alerts"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={lowStockItems.length > 0 ? 'var(--c-red)' : 'var(--c-emerald)'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
+                  <div className="dash-stat-body">
+                    <div className="dash-stat-value">{lowStockItems.length}</div>
+                    <div className="dash-stat-label">Stock Alerts</div>
+                    <div className="dash-stat-sub">{criticalItems.length > 0 ? `${criticalItems.length} out of stock` : lowStockItems.length === 0 ? 'All well-stocked' : 'low stock items'}</div>
+                  </div>
+                </div>
+              </div>
+            </>
+          );
+        })()}
+
         <div className="pos-layout">
         <section className="pos-billing">
           <h2>Offline Billing</h2>
@@ -3341,21 +3435,31 @@ function App() {
                 {tenantInfo?.gstRegistered && (() => {
                   const grandTotal = subtotal - discount;
                   const isInter = tenantInfo?.supplyType === 'INTER';
+                  // Round intermediate values to 2dp, mirroring backend BigDecimal arithmetic.
+                  // This ensures the cart preview matches the saved receipt exactly.
+                  const r2 = v => Math.round(v * 100) / 100;
                   let totalTaxable = 0, totalCgst = 0, totalSgst = 0, totalIgst = 0;
                   cart.forEach(i => {
                     const rate = i.gstRate ? Number(i.gstRate) : 0;
-                    const effectiveLine = (Number(i.price) * i.quantity) * (subtotal > 0 ? grandTotal / subtotal : 1);
+                    const effectiveLine = r2((Number(i.price) * i.quantity) * (subtotal > 0 ? grandTotal / subtotal : 1));
                     if (rate > 0) {
-                      const taxable = effectiveLine / (1 + rate / 100);
-                      const gst = effectiveLine - taxable;
-                      totalTaxable += taxable;
-                      if (isInter) totalIgst += gst;
-                      else { totalCgst += gst / 2; totalSgst += gst / 2; }
+                      const taxable = r2(effectiveLine / (1 + rate / 100));
+                      const gst = r2(effectiveLine - taxable);
+                      totalTaxable = r2(totalTaxable + taxable);
+                      if (isInter) {
+                        totalIgst = r2(totalIgst + gst);
+                      } else {
+                        // Use floor for CGST (matches backend RoundingMode.FLOOR) so CGST+SGST=GST
+                        const cgst = Math.floor(gst * 50) / 100;
+                        const sgst = r2(gst - cgst);
+                        totalCgst = r2(totalCgst + cgst);
+                        totalSgst = r2(totalSgst + sgst);
+                      }
                     } else {
-                      totalTaxable += effectiveLine;
+                      totalTaxable = r2(totalTaxable + effectiveLine);
                     }
                   });
-                  const totalGst = totalCgst + totalSgst + totalIgst;
+                  const totalGst = r2(totalCgst + totalSgst + totalIgst);
                   if (totalGst === 0) return null;
                   return (
                     <div className="gst-breakdown">
@@ -3517,7 +3621,7 @@ function App() {
                 </select>
               )}
               <label style={{display:'flex',alignItems:'center',gap:6,fontSize:13,color:'#374151',cursor:'pointer',userSelect:'none'}}>
-                <input type="checkbox" checked={catalogInStockOnly} onChange={e => setCatalogInStockOnly(e.target.checked)} style={{accentColor:'#2563eb',width:14,height:14}} />
+                <input type="checkbox" checked={catalogInStockOnly} onChange={e => setCatalogInStockOnly(e.target.checked)} style={{accentColor:'var(--burgundy)',width:14,height:14}} />
                 In stock only
               </label>
             </div>
@@ -3580,7 +3684,7 @@ function App() {
                           key={v.id}
                           disabled={vOos}
                           onClick={() => { addProductToCart(v); setCatalogVariantModal(null); }}
-                          style={{padding:0,border:`2px solid ${vOos ? '#e5e7eb' : '#2563eb'}`,borderRadius:10,background:vOos?'#f9fafb':'#eff6ff',cursor:vOos?'not-allowed':'pointer',opacity:vOos?0.55:1,overflow:'hidden',display:'flex',flexDirection:'column',alignItems:'stretch'}}
+                          style={{padding:0,border:`2px solid ${vOos ? '#e5e7eb' : 'var(--burgundy)'}`,borderRadius:10,background:vOos?'#f9fafb':'var(--burgundy-l)',cursor:vOos?'not-allowed':'pointer',opacity:vOos?0.55:1,overflow:'hidden',display:'flex',flexDirection:'column',alignItems:'stretch'}}
                           title={vOos ? `${v.color} — out of stock` : v.color}
                         >
                           {vImgUrl
@@ -3636,7 +3740,7 @@ function App() {
             />
             {form.category === '__new__' ? (
               <div style={{background:'#faf7f2',border:'1.5px solid #d4b896',borderRadius:8,padding:'12px 14px',display:'flex',flexDirection:'column',gap:10}}>
-                <div style={{fontWeight:600,fontSize:13,color:'#1E3A5F'}}>New Category</div>
+                <div style={{fontWeight:600,fontSize:13,color:'var(--burgundy)'}}>New Category</div>
                 <input autoFocus placeholder="Category name (e.g. T-Shirts, Bangles, Books)"
                   value={newCatDraft.name} onChange={e => setNewCatDraft(d => ({...d, name: e.target.value}))}
                   onKeyDown={e => { if (e.key === 'Escape') { setForm(f => ({...f, category:''})); setNewCatDraft({name:'',attributes:[]}); setNewAttrDraft({name:'',options:''}); }}}
@@ -3661,7 +3765,7 @@ function App() {
                         <div style={{marginTop:4,display:'flex',flexWrap:'wrap',gap:3}}>
                           {preset.options.filter(o => !cur.includes(o)).map(o => (
                             <span key={o} onClick={() => setNewAttrDraft(d => ({...d, options: [...cur, o].join(', ')}))}
-                              style={{fontSize:11,padding:'2px 7px',background:'#D5E5F5',borderRadius:10,cursor:'pointer',color:'#1E3A5F'}}>+{o}</span>
+                              style={{fontSize:11,padding:'2px 7px',background:'var(--burgundy-l)',borderRadius:10,cursor:'pointer',color:'var(--burgundy)'}}>+{o}</span>
                           ))}
                         </div>
                       );
@@ -3683,7 +3787,7 @@ function App() {
                   <div style={{background:'#fff8f0',borderRadius:6,padding:'8px 10px',display:'flex',flexDirection:'column',gap:5}}>
                     {newCatDraft.attributes.map((attr, i) => (
                       <div key={i} style={{display:'flex',alignItems:'center',gap:8,fontSize:13}}>
-                        <span style={{fontWeight:600,color:'#1E3A5F',minWidth:70}}>{attr.name}</span>
+                        <span style={{fontWeight:600,color:'var(--burgundy)',minWidth:70}}>{attr.name}</span>
                         <span style={{color:'#666',flex:1,fontSize:12}}>{attr.options.join(', ')}</span>
                         <button type="button" onClick={() => setNewCatDraft(d => ({...d, attributes: d.attributes.filter((_,j)=>j!==i)}))}
                           style={{background:'none',border:'none',cursor:'pointer',color:'#c33',fontSize:18,padding:0,lineHeight:1}}>×</button>
@@ -3704,7 +3808,7 @@ function App() {
                     setNewCatDraft({name:'', attributes:[]});
                     setNewAttrDraft({name:'', options:''});
                     showToast('Category Successfully added');
-                  }} style={{padding:'6px 16px',background:'#1E3A5F',color:'#fff',border:'none',borderRadius:6,cursor:'pointer',fontWeight:600,fontSize:13}}>
+                  }} style={{padding:'6px 16px',background:'var(--burgundy)',color:'#fff',border:'none',borderRadius:6,cursor:'pointer',fontWeight:600,fontSize:13}}>
                     Add Category
                   </button>
                   <button type="button" onClick={() => { setForm(f => ({...f, category:''})); setNewCatDraft({name:'',attributes:[]}); setNewAttrDraft({name:'',options:''}); }}
@@ -4202,7 +4306,7 @@ function App() {
                     ))}
                   </div>
                   <div className="rpt-bar-legend">
-                    <span><span className="rpt-leg-dot" style={{background:'#2563EB'}}/>POS</span>
+                    <span><span className="rpt-leg-dot" style={{background:'var(--burgundy)'}}/>POS</span>
                     <span><span className="rpt-leg-dot" style={{background:'#DB2777'}}/>Online</span>
                     <span><span className="rpt-leg-dot" style={{background:'#059669'}}/>Shopify</span>
                   </div>
@@ -4264,7 +4368,7 @@ function App() {
                         <td style={{color:'#aaa', width:30}}>{i+1}</td>
                         <td>{p.name}</td>
                         <td style={{textAlign:'center'}}>{p.qty}</td>
-                        <td style={{textAlign:'right', fontWeight:600, color:'#1E3A5F'}}>₹{fmt(p.revenue)}</td>
+                        <td style={{textAlign:'right', fontWeight:600, color:'var(--burgundy)'}}>₹{fmt(p.revenue)}</td>
                       </tr>
                     ))}</tbody>
                   </table>
@@ -4302,7 +4406,7 @@ function App() {
                           { label:'Gross Sales',              value: inr(plGross),    note:'POS (pre-discount) + Online + Shopify (incl. refunded)', color:'#1f2937' },
                           { label:'− Discounts',              value: inr(plDisc),     note:'POS discounts applied',                                  color:'#f97316' },
                           { label:'− Refunds',                value: inr(plRef),      note:'Shopify refunded orders',                                color:'#f97316' },
-                          { label:'Net Sales Revenue',        value: inr(plNet),      note:'Gross Sales − Discounts − Refunds',                      color:'#2563eb', bold:true },
+                          { label:'Net Sales Revenue',        value: inr(plNet),      note:'Gross Sales − Discounts − Refunds',                      color:'var(--burgundy)', bold:true },
                           { label:'− Total Expenses',         value: inr(plExp),      note:'Recorded operating expenses (payment date in period)',    color:'#dc2626' },
                         ].map(row => (
                           <tr key={row.label} style={{borderBottom:'1px solid #f3f4f6'}}>
@@ -4699,7 +4803,7 @@ function App() {
             : <>
                 {criticalItems.length > 0 && (
                   <div className="alert-block critical-block">
-                    <div className="alert-block-title">🔴 Out of Stock — Restock Immediately <span className="alert-count-badge">{criticalItems.length}</span></div>
+                    <div className="alert-block-title">Out of Stock — Restock Immediately <span className="alert-count-badge">{criticalItems.length}</span></div>
                     <div className="alert-items-grid">
                       {criticalItems.map(p => (
                         <div key={p.id} className="alert-product-card critical-card">
@@ -4713,7 +4817,7 @@ function App() {
                 )}
                 {warningItems.length > 0 && (
                   <div className="alert-block warning-block" style={{marginTop:20}}>
-                    <div className="alert-block-title">🟠 Low Stock — Less than 5 units <span className="alert-count-badge" style={{background:'#fff3e0',color:'#e65100'}}>{warningItems.length}</span></div>
+                    <div className="alert-block-title">Low Stock — Less than 5 units <span className="alert-count-badge" style={{background:'#fff3e0',color:'#e65100'}}>{warningItems.length}</span></div>
                     <div className="alert-items-grid">
                       {warningItems.map(p => (
                         <div key={p.id} className="alert-product-card warning-card">
@@ -4785,7 +4889,7 @@ function App() {
                   {STICKER_TYPES.map(s => <option key={s.id} value={s.id}>{s.label} ({s.size})</option>)}
                 </select>
                 <button onClick={toggleAll}
-                  style={{padding:'7px 14px',borderRadius:'6px',border:'1px solid #1E3A5F',background:'#fff',color:'#1E3A5F',cursor:'pointer',fontSize:'13px'}}>
+                  style={{padding:'7px 14px',borderRadius:'6px',border:'1px solid var(--burgundy)',background:'#fff',color:'var(--burgundy)',cursor:'pointer',fontSize:'13px'}}>
                   {allSelected ? 'Deselect All' : 'Select All'}
                 </button>
                 {bulkSelectedIds.size > 0 && (
@@ -4800,7 +4904,7 @@ function App() {
                     if (bulkStickerType === 'four-row' && !confirmFourRowStock()) return;
                     printBulkLabels(selectedProducts.map(p => ({product:p, qty: bulkQtyMap[p.id] || 1})), bulkStickerType, tenantInfo?.name);
                   }}
-                  style={{padding:'7px 18px',borderRadius:'6px',border:'none',background: bulkSelectedIds.size ? '#1E3A5F' : '#ccc',color:'#fff',cursor: bulkSelectedIds.size ? 'pointer' : 'default',fontSize:'14px',fontWeight:600,marginLeft:'auto'}}>
+                  style={{padding:'7px 18px',borderRadius:'6px',border:'none',background: bulkSelectedIds.size ? 'var(--burgundy)' : '#ccc',color:'#fff',cursor: bulkSelectedIds.size ? 'pointer' : 'default',fontSize:'14px',fontWeight:600,marginLeft:'auto'}}>
                   🖨 Print {bulkSelectedIds.size > 0 ? `${totalLabelCount} Label${totalLabelCount!==1?'s':''} (${bulkSelectedIds.size} product${bulkSelectedIds.size>1?'s':''})` : 'Labels'}
                 </button>
               </div>
@@ -4810,7 +4914,7 @@ function App() {
                 {bq || bulkCategoryFilter
                   ? `${bulkFiltered.length} result${bulkFiltered.length !== 1 ? 's' : ''} found`
                   : `Showing ${bulkFiltered.length === 0 ? 0 : (safeBulkPage-1)*BULK_PAGE_SIZE+1}–${Math.min(safeBulkPage*BULK_PAGE_SIZE, bulkFiltered.length)} of ${bulkFiltered.length} products`}
-                {bulkSelectedIds.size > 0 && <span style={{marginLeft:'12px',color:'#1E3A5F',fontWeight:600}}>{bulkSelectedIds.size} selected · {totalLabelCount} labels total</span>}
+                {bulkSelectedIds.size > 0 && <span style={{marginLeft:'12px',color:'var(--burgundy)',fontWeight:600}}>{bulkSelectedIds.size} selected · {totalLabelCount} labels total</span>}
               </div>
 
               {/* Table */}
@@ -4859,10 +4963,10 @@ function App() {
                               }}
                               style={{
                                 width:'64px', padding:'5px 6px', borderRadius:'6px',
-                                border: checked ? '1.5px solid #1E3A5F' : '1px solid #ddd',
+                                border: checked ? '1.5px solid var(--burgundy)' : '1px solid #ddd',
                                 fontSize:'14px', textAlign:'center',
                                 background: checked ? '#fff' : '#f5f5f5',
-                                color: checked ? '#1E3A5F' : '#aaa',
+                                color: checked ? 'var(--burgundy)' : '#aaa',
                                 fontWeight: checked ? 700 : 400
                               }}
                             />
@@ -5252,9 +5356,9 @@ function App() {
                                     ? [o.shippingAddress, o.city].filter(Boolean).join(', ')
                                     : o.city || '';
                                 return (
-                                  <div style={{ display:'flex', gap:24, flexWrap:'wrap', marginBottom:10, padding:'12px 16px', background:'#F0F6FF', borderRadius:8, border:'1px solid #A8C4E0' }}>
+                                  <div style={{ display:'flex', gap:24, flexWrap:'wrap', marginBottom:10, padding:'12px 16px', background:'var(--burgundy-l)', borderRadius:8, border:'1px solid #F0CDD5' }}>
                                     <div style={{ minWidth:220 }}>
-                                      <div style={{ fontSize:11, fontWeight:700, color:'#1E3A5F', letterSpacing:0.5, marginBottom:6 }}>DELIVERY ADDRESS</div>
+                                      <div style={{ fontSize:11, fontWeight:700, color:'var(--burgundy)', letterSpacing:0.5, marginBottom:6 }}>DELIVERY ADDRESS</div>
                                       {o.source === 'ONLINE' ? (
                                         <div style={{ fontSize:13, color:'#1f2937', lineHeight:2 }}>
                                           {o.houseNo && <div><span style={{color:'#6B7280',fontSize:11}}>House/Flat:</span> {o.houseNo}</div>}
@@ -5272,21 +5376,21 @@ function App() {
                                       )}
                                     </div>
                                     <div>
-                                      <div style={{ fontSize:11, fontWeight:700, color:'#1E3A5F', letterSpacing:0.5, marginBottom:6 }}>CONTACT</div>
+                                      <div style={{ fontSize:11, fontWeight:700, color:'var(--burgundy)', letterSpacing:0.5, marginBottom:6 }}>CONTACT</div>
                                       <div style={{ fontSize:13, color:'#1f2937' }}>
                                         {o.phone || o.customerContact || <span style={{color:'#9CA3AF'}}>—</span>}
                                       </div>
                                     </div>
                                     {o.customerName && (
                                       <div>
-                                        <div style={{ fontSize:11, fontWeight:700, color:'#1E3A5F', letterSpacing:0.5, marginBottom:6 }}>CUSTOMER</div>
+                                        <div style={{ fontSize:11, fontWeight:700, color:'var(--burgundy)', letterSpacing:0.5, marginBottom:6 }}>CUSTOMER</div>
                                         <div style={{ fontSize:13, color:'#1f2937' }}>{o.customerName}</div>
                                       </div>
                                     )}
                                     <div style={{marginLeft:'auto',alignSelf:'flex-start'}}>
                                       <button onClick={e => { e.stopPropagation(); printOrderShippingLabel(o, tenantInfo?.name, tenantInfo?.shopAddress); }}
                                         title="Print Shipping Label"
-                                        style={{background:'#1E3A5F',color:'#fff',border:'none',borderRadius:8,padding:'7px 14px',fontSize:12,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap'}}>
+                                        style={{background:'var(--burgundy)',color:'#fff',border:'none',borderRadius:8,padding:'7px 14px',fontSize:12,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap'}}>
                                         Print Label
                                       </button>
                                     </div>
@@ -5353,7 +5457,7 @@ function App() {
                                         </div>
                                       </>
                                     )}
-                                    <div style={{display:'flex',justifyContent:'space-between',padding:'5px 0',borderTop:'2px solid #1E3A5F',marginTop:2,fontWeight:700,fontSize:14,color:'#1E3A5F'}}>
+                                    <div style={{display:'flex',justifyContent:'space-between',padding:'5px 0',borderTop:'2px solid var(--burgundy)',marginTop:2,fontWeight:700,fontSize:14,color:'var(--burgundy)'}}>
                                       <span>Total</span>
                                       <span>₹{Number(o.total||0).toFixed(2)}</span>
                                     </div>
@@ -5512,37 +5616,62 @@ function App() {
         {/* ── PLAN PAGE ── */}
         {activePage === 'plan' && (() => {
           const plan = tenantInfo?.plan || 'FREE';
-          const status = tenantInfo?.status || '—';
+          const billingCycle = tenantInfo?.billingCycle || null;
+          const planExpiresAt = tenantInfo?.planExpiresAt || null;
+          const isPaid = plan === 'STARTER' || plan === 'PRO';
+          const isLegacyPro = plan === 'PRO';
           const productCount = products.length;
           const FREE_LIMIT = 50;
-          const usagePct = plan === 'FREE' ? Math.min(100, Math.round((productCount / FREE_LIMIT) * 100)) : null;
-          const planColors = { FREE: '#6b7280', STARTER: '#3b82f6', PRO: '#8b5cf6' };
-          const planColor = planColors[plan] || '#6b7280';
+          const usagePct = !isPaid ? Math.min(100, Math.round((productCount / FREE_LIMIT) * 100)) : null;
+          const planIconClass = { FREE: 'plan-icon-free', STARTER: 'plan-icon-starter', PRO: 'plan-icon-pro' }[plan] || 'plan-icon-free';
+
+          const expiryDate = planExpiresAt ? new Date(planExpiresAt) : null;
+          const daysLeft = expiryDate ? Math.ceil((expiryDate - Date.now()) / (1000*60*60*24)) : null;
+          const expiryDisplay = expiryDate ? expiryDate.toLocaleDateString('en-IN', { year:'numeric', month:'short', day:'numeric' }) : null;
+          const isExpiringSoon = daysLeft !== null && daysLeft <= 30 && daysLeft > 0;
+          const isExpired = daysLeft !== null && daysLeft <= 0;
+
           return (
-            <div className="page-content" style={{maxWidth:680,margin:'0 auto'}}>
-              <div style={{background:'#fff',borderRadius:12,border:'1.5px solid #e5e7eb',padding:'32px 36px',marginBottom:24}}>
-                <div style={{display:'flex',alignItems:'center',gap:16,marginBottom:24}}>
-                  <div style={{width:52,height:52,borderRadius:12,background:planColor,display:'flex',alignItems:'center',justifyContent:'center',fontSize:26}}>
-                    {plan==='PRO'?'👑':plan==='STARTER'?'⭐':'🆓'}
+            <div className="page-content" style={{maxWidth:700,margin:'0 auto'}}>
+              {/* ── Current plan card ── */}
+              <div className="plan-current-card">
+                <div style={{display:'flex',alignItems:'center',gap:14,marginBottom:14}}>
+                  <div className={`${planIconClass}`} style={{width:50,height:50,borderRadius:12,display:'flex',alignItems:'center',justifyContent:'center',fontSize:24,flexShrink:0}}>
+                    {isLegacyPro ? '👑' : isPaid ? '⭐' : '🆓'}
                   </div>
-                  <div>
-                    <div style={{fontSize:22,fontWeight:700,color:'#1f2937'}}>{plan} Plan</div>
-                    <div style={{fontSize:14,color: status==='ACTIVE'?'#16a34a':'#dc2626',fontWeight:600,marginTop:2}}>
-                      {status==='ACTIVE'?'✓ Active':status==='TRIAL'?'⏳ Trial':status}
+                  <div style={{flex:1}}>
+                    <div style={{fontSize:19,fontWeight:700,color:'var(--text)'}}>
+                      {isLegacyPro ? 'PRO Plan (Legacy)' : isPaid ? 'ShopClaude Plan' : 'Free Plan'}
+                    </div>
+                    <div style={{fontSize:13,fontWeight:600,marginTop:2,color: isExpired ? '#dc2626' : tenantInfo?.status==='ACTIVE' ? '#16a34a' : '#dc2626'}}>
+                      {isExpired ? '⚠ Expired' : tenantInfo?.status==='ACTIVE' ? '✓ Active' : (tenantInfo?.status || '—')}
                     </div>
                   </div>
+                  {isPaid && billingCycle && (
+                    <span className={`plan-cycle-badge ${billingCycle==='YEARLY' ? 'plan-cycle-yearly' : 'plan-cycle-monthly'}`}>
+                      {billingCycle === 'YEARLY' ? 'Yearly' : 'Monthly'}
+                    </span>
+                  )}
                 </div>
 
-                {plan === 'FREE' && (
-                  <div style={{marginBottom:20}}>
+                {isPaid && expiryDisplay && (
+                  <div style={{padding:'10px 14px',borderRadius:8,marginBottom:14,background: isExpired?'#fef2f2':isExpiringSoon?'#fef3c7':'#f0fdf4',border:`1px solid ${isExpired?'#fecaca':isExpiringSoon?'#fcd34d':'#bbf7d0'}`}}>
+                    <span style={{fontSize:13,fontWeight:600,color: isExpired?'#dc2626':isExpiringSoon?'#92400e':'#166534'}}>
+                      {isExpired ? '⚠ Expired on ' : isExpiringSoon ? '⚡ Expires soon — ' : '📅 Active until '}
+                      <strong>{expiryDisplay}</strong>
+                      {daysLeft !== null && daysLeft > 0 && <span style={{fontWeight:400}}> ({daysLeft} day{daysLeft!==1?'s':''} left)</span>}
+                    </span>
+                  </div>
+                )}
+
+                {!isPaid && (
+                  <div style={{marginBottom:16}}>
                     <div style={{display:'flex',justifyContent:'space-between',marginBottom:6}}>
                       <span style={{fontSize:14,color:'#4b5563',fontWeight:600}}>Product usage</span>
-                      <span style={{fontSize:14,color: productCount >= FREE_LIMIT ? '#dc2626':'#374151',fontWeight:700}}>
-                        {productCount} / {FREE_LIMIT}
-                      </span>
+                      <span style={{fontSize:14,color: productCount>=FREE_LIMIT?'#dc2626':'#374151',fontWeight:700}}>{productCount} / {FREE_LIMIT}</span>
                     </div>
-                    <div style={{height:10,background:'#f3f4f6',borderRadius:99,overflow:'hidden'}}>
-                      <div style={{height:'100%',width:`${usagePct}%`,background: usagePct >= 90 ? '#ef4444': usagePct >= 70 ? '#f97316':'#3b82f6',borderRadius:99,transition:'width 0.3s'}} />
+                    <div className="usage-bar-wrap">
+                      <div className={`usage-bar-fill ${usagePct>=90?'usage-bar-crit':usagePct>=70?'usage-bar-warn':'usage-bar-ok'}`} style={{width:`${usagePct}%`}} />
                     </div>
                     {productCount >= FREE_LIMIT && (
                       <div style={{marginTop:8,padding:'8px 12px',background:'#fef2f2',borderRadius:8,fontSize:13,color:'#dc2626',fontWeight:600}}>
@@ -5552,32 +5681,21 @@ function App() {
                   </div>
                 )}
 
-                <div style={{borderTop:'1px solid #f3f4f6',paddingTop:20}}>
-                  <div style={{fontSize:15,fontWeight:600,color:'#374151',marginBottom:12}}>Plan features</div>
-                  {plan === 'FREE' && (
-                    <ul style={{margin:0,padding:0,listStyle:'none',display:'flex',flexDirection:'column',gap:8}}>
-                      {['Up to 50 products','POS billing','Online shop','Basic reports'].map(f => (
-                        <li key={f} style={{display:'flex',gap:8,fontSize:14,color:'#4b5563'}}><span style={{color:'#16a34a'}}>✓</span>{f}</li>
-                      ))}
-                      {['Unlimited products','Priority support','Custom domain'].map(f => (
-                        <li key={f} style={{display:'flex',gap:8,fontSize:14,color:'#9ca3af'}}><span>✗</span>{f}</li>
-                      ))}
-                    </ul>
-                  )}
-                  {plan === 'STARTER' && (
-                    <ul style={{margin:0,padding:0,listStyle:'none',display:'flex',flexDirection:'column',gap:8}}>
-                      {['Unlimited products','POS billing','Online shop','Full reports','Priority support'].map(f => (
-                        <li key={f} style={{display:'flex',gap:8,fontSize:14,color:'#4b5563'}}><span style={{color:'#16a34a'}}>✓</span>{f}</li>
-                      ))}
-                    </ul>
-                  )}
-                  {plan === 'PRO' && (
-                    <ul style={{margin:0,padding:0,listStyle:'none',display:'flex',flexDirection:'column',gap:8}}>
-                      {['Everything in STARTER','Custom domain','White-label','Dedicated support'].map(f => (
-                        <li key={f} style={{display:'flex',gap:8,fontSize:14,color:'#4b5563'}}><span style={{color:'#16a34a'}}>✓</span>{f}</li>
-                      ))}
-                    </ul>
-                  )}
+                <div style={{borderTop:'1px solid #f3f4f6',paddingTop:14}}>
+                  <div style={{fontSize:13,fontWeight:600,color:'#374151',marginBottom:9}}>What's included</div>
+                  <ul style={{margin:0,padding:0,listStyle:'none',display:'flex',flexDirection:'column',gap:6}}>
+                    {(isLegacyPro
+                      ? ['Everything in STARTER','Custom domain','White-label','Dedicated support']
+                      : isPaid
+                      ? ['Unlimited products','POS billing','Online shop','Full reports','Priority support']
+                      : ['Up to 50 products','POS billing','Online shop','Basic reports']
+                    ).map(f => (
+                      <li key={f} style={{display:'flex',gap:8,fontSize:13,color:'#374151'}}><span style={{color:'#16a34a',flexShrink:0}}>✓</span>{f}</li>
+                    ))}
+                    {!isPaid && ['Unlimited products','Priority support'].map(f => (
+                      <li key={f} style={{display:'flex',gap:8,fontSize:13,color:'#9ca3af'}}><span style={{flexShrink:0}}>✗</span>{f}</li>
+                    ))}
+                  </ul>
                 </div>
               </div>
 
@@ -5587,34 +5705,44 @@ function App() {
                 </div>
               )}
 
-              {plan !== 'PRO' && (
-                <div style={{display:'flex',flexDirection:'column',gap:14}}>
-                  {plan === 'FREE' && (
-                    <div style={{background:'linear-gradient(135deg,#3b82f6 0%,#60a5fa 100%)',borderRadius:12,padding:'24px 32px',color:'#fff',textAlign:'center'}}>
-                      <div style={{fontSize:18,fontWeight:700,marginBottom:6}}>⭐ Upgrade to STARTER — ₹{UPGRADE_PLAN_PRICES.STARTER}/month</div>
-                      <div style={{fontSize:13,opacity:0.9,marginBottom:16}}>Unlimited products, full reports, and priority support.</div>
-                      <button onClick={() => upgradeToPlan('STARTER')} disabled={!!upgradingPlan}
-                        style={{background:'#fff',color:'#2563eb',fontWeight:700,fontSize:15,padding:'10px 28px',borderRadius:8,border:'none',cursor:upgradingPlan?'default':'pointer',opacity:upgradingPlan?0.7:1}}>
-                        {upgradingPlan==='STARTER' ? 'Processing…' : 'Upgrade Plan →'}
+              {/* ── Upgrade / Renew cards (not for legacy PRO) ── */}
+              {!isLegacyPro && (
+                <div>
+                  <div style={{fontSize:14,fontWeight:700,color:'var(--text)',marginBottom:14,textAlign:'center'}}>
+                    {isPaid ? 'Renew or extend your plan' : 'Upgrade to unlock everything'}
+                  </div>
+                  <div className="plan-upgrade-grid">
+                    {/* Monthly */}
+                    <div className="plan-card-monthly">
+                      <div style={{fontSize:11,fontWeight:800,color:'var(--text-muted)',letterSpacing:1,marginBottom:8,textTransform:'uppercase'}}>Monthly</div>
+                      <div style={{fontSize:34,fontWeight:800,color:'var(--text)',lineHeight:1}}>₹999</div>
+                      <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:12}}>per month</div>
+                      <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:18,lineHeight:1.5}}>1 month access<br/>renew anytime</div>
+                      <button className="plan-btn-monthly" onClick={() => upgradeToPlan('MONTHLY')} disabled={!!upgradingPlan}>
+                        {upgradingPlan==='MONTHLY' ? 'Processing…' : isPaid ? 'Renew Monthly' : 'Subscribe Monthly'}
                       </button>
                     </div>
-                  )}
-                  <div style={{background:'linear-gradient(135deg,#6C3FD5 0%,#8b5cf6 100%)',borderRadius:12,padding:'24px 32px',color:'#fff',textAlign:'center'}}>
-                    <div style={{fontSize:18,fontWeight:700,marginBottom:6}}>👑 Upgrade to PRO — ₹{UPGRADE_PLAN_PRICES.PRO}/month</div>
-                    <div style={{fontSize:13,opacity:0.9,marginBottom:16}}>Everything in STARTER, plus custom domain, white-label, and dedicated support.</div>
-                    <button onClick={() => upgradeToPlan('PRO')} disabled={!!upgradingPlan}
-                      style={{background:'#fff',color:'#6C3FD5',fontWeight:700,fontSize:15,padding:'10px 28px',borderRadius:8,border:'none',cursor:upgradingPlan?'default':'pointer',opacity:upgradingPlan?0.7:1}}>
-                      {upgradingPlan==='PRO' ? 'Processing…' : 'Upgrade Plan →'}
-                    </button>
+                    {/* Yearly — best value */}
+                    <div className="plan-card-yearly">
+                      <div className="plan-card-badge">BEST VALUE</div>
+                      <div style={{fontSize:11,fontWeight:800,color:'rgba(255,255,255,0.65)',letterSpacing:1,marginBottom:8,textTransform:'uppercase',position:'relative',zIndex:1}}>Yearly</div>
+                      <div style={{fontSize:34,fontWeight:800,color:'#fff',lineHeight:1,position:'relative',zIndex:1}}>₹9,588</div>
+                      <div style={{fontSize:12,color:'rgba(255,255,255,0.6)',marginBottom:8,position:'relative',zIndex:1}}>per year</div>
+                      <div style={{background:'rgba(255,255,255,0.15)',borderRadius:12,padding:'2px 10px',marginBottom:10,fontSize:11,color:'#F5D78E',fontWeight:700,position:'relative',zIndex:1}}>3 months free — 15 months total</div>
+                      <div style={{fontSize:12,color:'rgba(255,255,255,0.65)',marginBottom:18,position:'relative',zIndex:1}}>₹799/month effective</div>
+                      <button className="plan-btn-yearly" onClick={() => upgradeToPlan('YEARLY')} disabled={!!upgradingPlan} style={{position:'relative',zIndex:1}}>
+                        {upgradingPlan==='YEARLY' ? 'Processing…' : isPaid ? 'Renew Yearly' : 'Subscribe Yearly'}
+                      </button>
+                    </div>
                   </div>
-                  <div style={{textAlign:'center',fontSize:12,color:'#9ca3af'}}>
-                    Secure payment via Razorpay. Questions? Email <a href="mailto:support@theshopclaude.com" style={{color:'#6b7280'}}>support@theshopclaude.com</a>
+                  <div style={{textAlign:'center',fontSize:12,color:'var(--text-muted)'}}>
+                    Secure payment via Razorpay. Questions? Email <a href="mailto:support@theshopclaude.com" style={{color:'var(--text-muted)'}}>support@theshopclaude.com</a>
                   </div>
                 </div>
               )}
-              {plan === 'PRO' && (
-                <div style={{background:'#f0fdf4',border:'1.5px solid #bbf7d0',borderRadius:12,padding:'20px 36px',textAlign:'center',fontSize:14,color:'#166534'}}>
-                  <strong>👑 You're on our highest plan.</strong> For billing questions, email <a href="mailto:support@theshopclaude.com" style={{color:'#166534'}}>support@theshopclaude.com</a>
+              {isLegacyPro && (
+                <div style={{background:'#f0fdf4',border:'1.5px solid #bbf7d0',borderRadius:12,padding:'20px 32px',textAlign:'center',fontSize:14,color:'#166534'}}>
+                  <strong>👑 You're on our legacy PRO plan.</strong> For billing or renewal, email <a href="mailto:support@theshopclaude.com" style={{color:'#166534'}}>support@theshopclaude.com</a>
                 </div>
               )}
             </div>
@@ -5626,7 +5754,7 @@ function App() {
 
         {/* ── Sales Returns page ── */}
         {activePage === 'returns' && (() => {
-          const STATUS_COLORS = { PENDING:'#b45309', APPROVED:'#1d4ed8', REJECTED:'#dc2626', COMPLETED:'#15803d', CANCELLED:'#6b7280' };
+          const STATUS_COLORS = { PENDING:'#b45309', APPROVED:'var(--burgundy)', REJECTED:'#dc2626', COMPLETED:'#15803d', CANCELLED:'#6b7280' };
           const q = returnSearch.toLowerCase();
           const filtered = salesReturns.filter(r =>
             (returnStatusFilter === 'ALL' || r.status === returnStatusFilter) &&
@@ -8173,6 +8301,21 @@ function ShopApp() {
   const [comboSelection, setComboSelection] = useState([]); // selected barcodes for CUSTOMER_SELECT
   const [productsLoading, setProductsLoading] = useState(true);
 
+  // ── Customer auth & wishlist ──────────────────────────────────────────────
+  const [customerToken, setCustomerToken] = useState(() => localStorage.getItem('sc_customer_token'));
+  const [customer, setCustomer] = useState(null);
+  const [wishlistIds, setWishlistIds] = useState(new Set());
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [loginStep, setLoginStep] = useState('phone');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginOtp, setLoginOtp] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [otpCountdown, setOtpCountdown] = useState(0);
+  const [pendingWishlistId, setPendingWishlistId] = useState(null);
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const [wishlistProducts, setWishlistProducts] = useState([]);
+
   useEffect(() => {
     const sub = getSubdomain();
     // Stage 1: shop branding loads first so the header/hero renders immediately.
@@ -8186,6 +8329,91 @@ function ShopApp() {
     axios.get(`${API}/public/digital/products?subdomain=${sub}`).then(r => setDigitalProducts(r.data)).catch(() => {});
     axios.get(`${API}/public/offers?subdomain=${sub}`).then(r => setPublicOffers(r.data)).catch(() => {});
   }, []);
+
+  // Load customer profile + wishlist when token changes
+  useEffect(() => {
+    if (!customerToken) { setCustomer(null); setWishlistIds(new Set()); setWishlistProducts([]); return; }
+    const auth = { headers: { Authorization: `Bearer ${customerToken}` } };
+    axios.get(`${API}/customer/profile`, auth)
+      .then(r => setCustomer(r.data))
+      .catch(() => { localStorage.removeItem('sc_customer_token'); setCustomerToken(null); });
+    axios.get(`${API}/customer/wishlist/ids`, auth)
+      .then(r => setWishlistIds(new Set(r.data)))
+      .catch(() => {});
+  }, [customerToken]);
+
+  // Fetch full wishlist products when navigating to wishlist view
+  useEffect(() => {
+    if (shopView !== 'wishlist' || !customerToken) return;
+    const auth = { headers: { Authorization: `Bearer ${customerToken}` } };
+    axios.get(`${API}/customer/wishlist`, auth).then(r => setWishlistProducts(r.data)).catch(() => {});
+  }, [shopView, customerToken]);
+
+  // OTP resend countdown
+  useEffect(() => {
+    if (otpCountdown <= 0) return;
+    const t = setInterval(() => setOtpCountdown(c => { if (c <= 1) { clearInterval(t); return 0; } return c - 1; }), 1000);
+    return () => clearInterval(t);
+  }, [otpCountdown]);
+
+  const customerAuthHeaders = () => ({ headers: { Authorization: `Bearer ${customerToken}` } });
+
+  const handleSendOtp = async () => {
+    if (!/^\d{10}$/.test(loginPhone)) { setLoginError('Enter a valid 10-digit number.'); return; }
+    setLoginLoading(true); setLoginError('');
+    try {
+      await axios.post(`${API}/public/customer-auth/send-otp`, { phone: loginPhone, subdomain: getSubdomain() });
+      setLoginStep('otp'); setOtpCountdown(60);
+    } catch (e) {
+      setLoginError(e.response?.data?.error || e.response?.data?.message || 'Failed to send OTP.');
+    } finally { setLoginLoading(false); }
+  };
+
+  const handleVerifyOtp = async () => {
+    if (!/^\d{6}$/.test(loginOtp)) { setLoginError('Enter the 6-digit OTP.'); return; }
+    setLoginLoading(true); setLoginError('');
+    try {
+      const r = await axios.post(`${API}/public/customer-auth/verify-otp`, { phone: loginPhone, otp: loginOtp, subdomain: getSubdomain() });
+      const token = r.data.token;
+      localStorage.setItem('sc_customer_token', token);
+      setCustomerToken(token);
+      setCustomer({ id: r.data.customerId, name: r.data.name, phone: r.data.phone });
+      const auth = { headers: { Authorization: `Bearer ${token}` } };
+      axios.get(`${API}/customer/wishlist/ids`, auth).then(res => setWishlistIds(new Set(res.data))).catch(() => {});
+      if (pendingWishlistId) {
+        const pid = pendingWishlistId;
+        axios.post(`${API}/customer/wishlist`, { productId: pid }, auth)
+          .then(() => setWishlistIds(prev => new Set([...prev, pid])))
+          .catch(() => {});
+        setPendingWishlistId(null);
+      }
+      setShowLoginModal(false);
+      setLoginStep('phone'); setLoginPhone(''); setLoginOtp(''); setLoginError('');
+    } catch (e) {
+      setLoginError(e.response?.data?.error || e.response?.data?.message || 'OTP verification failed.');
+    } finally { setLoginLoading(false); }
+  };
+
+  const handleCustomerLogout = () => {
+    localStorage.removeItem('sc_customer_token');
+    setCustomerToken(null); setCustomer(null); setWishlistIds(new Set()); setWishlistProducts([]);
+    setShowAccountMenu(false);
+    if (shopView === 'wishlist') setShopView('shop');
+  };
+
+  const toggleWishlist = (productId, e) => {
+    if (e) e.stopPropagation();
+    if (!customerToken) { setPendingWishlistId(productId); setShowLoginModal(true); return; }
+    const isWishlisted = wishlistIds.has(productId);
+    setWishlistIds(prev => { const s = new Set(prev); if (isWishlisted) s.delete(productId); else s.add(productId); return s; });
+    if (isWishlisted) {
+      axios.delete(`${API}/customer/wishlist/${productId}`, customerAuthHeaders())
+        .catch(() => setWishlistIds(prev => new Set([...prev, productId])));
+    } else {
+      axios.post(`${API}/customer/wishlist`, { productId }, customerAuthHeaders())
+        .catch(() => setWishlistIds(prev => { const s = new Set(prev); s.delete(productId); return s; }));
+    }
+  };
 
   // Close the desktop/tablet Categories dropdown on outside click or Escape.
   useEffect(() => {
@@ -8298,7 +8526,7 @@ function ShopApp() {
         image: shopLogoSrc,
         order_id: razorpayOrderId,
         prefill: { name: orderForm.name, contact: orderForm.phone },
-        theme: { color: '#1E3A5F' },
+        theme: { color: '#7B1D3A' },
         handler: async (rpResponse) => {
           try {
             // Step 4: Verify payment signature
@@ -8795,9 +9023,18 @@ function ShopApp() {
           <div className="s2-header-inner">
             <img src={shopLogoSrc} className="s2-logo" alt={shopName} onClick={() => setDetailProduct(null)} style={{cursor:'pointer'}} onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src='/logo.png';}} />
             <button className="s2-back-btn" onClick={() => { setDetailProduct(null); window.scrollTo({top:0,behavior:'smooth'}); }}>← Back</button>
-            <button className="s2-cart-icon" onClick={() => setShowCart(true)}>
-              🛍️ {cartCount > 0 && <span className="s2-cart-badge">{cartCount}</span>}
-            </button>
+            <div style={{display:'flex',alignItems:'center',gap:8}}>
+              {customer ? (
+                <button className="s2-icon-btn" title="Wishlist" onClick={() => { setDetailProduct(null); setShopView('wishlist'); window.scrollTo({top:0}); }} style={{fontSize:18}}>
+                  {wishlistIds.has(dp.id) ? '❤️' : '🤍'}
+                </button>
+              ) : (
+                <button className="s2-icon-btn" title="Login" onClick={() => setShowLoginModal(true)} style={{fontSize:18}}>👤</button>
+              )}
+              <button className="s2-cart-icon" onClick={() => setShowCart(true)}>
+                🛍️ {cartCount > 0 && <span className="s2-cart-badge">{cartCount}</span>}
+              </button>
+            </div>
           </div>
         </header>
 
@@ -8915,11 +9152,18 @@ function ShopApp() {
                   setDetailProduct(null);
                   setShowCart(true);
                 }}>🛍️ Add to Cart</button>
-                <button className="s2-detail-buy" onClick={() => {
-                  for (let i = 0; i < detailQty; i++) addToCart(dp, detailColor, detailSize);
-                  setDetailProduct(null);
-                  setCheckout(true);
-                }}>Buy Now</button>
+                <div style={{display:'flex',gap:10}}>
+                  <button className="s2-detail-buy" style={{flex:1}} onClick={() => {
+                    for (let i = 0; i < detailQty; i++) addToCart(dp, detailColor, detailSize);
+                    setDetailProduct(null);
+                    setCheckout(true);
+                  }}>Buy Now</button>
+                  <button className={'s2-detail-wl-btn' + (wishlistIds.has(dp.id) ? ' s2-detail-wl-active' : '')}
+                    title={wishlistIds.has(dp.id) ? 'Remove from Wishlist' : 'Add to Wishlist'}
+                    onClick={e => toggleWishlist(dp.id, e)}>
+                    {wishlistIds.has(dp.id) ? '❤️' : '🤍'}
+                  </button>
+                </div>
               </>
             ) : (
               <div className="s2-detail-oos">Currently Out of Stock</div>
@@ -9145,13 +9389,39 @@ function ShopApp() {
               🔍
             </button>
             <button
-              className={`s2-icon-btn s2-icon-track ${shopView==='track'?'s2-icon-active':''}`}
+              className={`s2-icon-btn ${shopView==='track'?'s2-icon-active':''}`}
               title="Track Order"
               aria-label="Track Order"
               onClick={() => { setShopView(shopView==='track'?'shop':'track'); setTrackedOrders(null); setTrackError(''); setTrackInput(''); }}
             >
               📦
             </button>
+            {customer ? (
+              <div className="s2-account-wrap" style={{position:'relative'}}>
+                <button className="s2-icon-btn" title="Wishlist" aria-label="Wishlist"
+                  onClick={() => { setShopView('wishlist'); window.scrollTo({top:0,behavior:'smooth'}); }}>
+                  <span className="s2-wl-heart-icon">{wishlistIds.size > 0 ? '❤️' : '🤍'}</span>
+                  {wishlistIds.size > 0 && <span className="s2-cart-count" style={{background:'#e11d48'}}>{wishlistIds.size}</span>}
+                </button>
+                <button className="s2-icon-btn s2-account-btn" title="My Account" aria-label="My Account"
+                  onClick={() => setShowAccountMenu(v => !v)}>
+                  👤
+                </button>
+                {showAccountMenu && (
+                  <div className="s2-account-menu" onClick={() => setShowAccountMenu(false)}>
+                    <div className="s2-account-menu-phone">+91 {customer.phone}</div>
+                    {customer.name && <div className="s2-account-menu-name">{customer.name}</div>}
+                    <button className="s2-account-menu-item" onClick={() => { setShopView('wishlist'); window.scrollTo({top:0,behavior:'smooth'}); }}>🤍 My Wishlist</button>
+                    <button className="s2-account-menu-item s2-account-menu-logout" onClick={handleCustomerLogout}>Logout</button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <button className="s2-icon-btn" title="Login" aria-label="Login"
+                onClick={() => { setShowLoginModal(true); setLoginStep('phone'); setLoginError(''); }}>
+                👤
+              </button>
+            )}
             <button className="s2-cart-icon-btn" title="Cart" aria-label="Cart" onClick={() => setShowCart(true)}>
               🛒
               {cartCount > 0 && <span className="s2-cart-count">{cartCount}</span>}
@@ -9201,6 +9471,65 @@ function ShopApp() {
           <div className="s2-mobile-powered">Powered by <b>theshopclaude</b></div>
         </nav>
       </header>
+
+      {/* ── My Wishlist page ── */}
+      {shopView === 'wishlist' && (
+        <main className="s2-main">
+          <div className="s2-wishlist-page">
+            <div className="s2-wishlist-header">
+              <h2 className="s2-wishlist-title">My Wishlist</h2>
+              <button className="s2-wl-back-btn" onClick={() => setShopView('shop')}>← Continue Shopping</button>
+            </div>
+            {!customer ? (
+              <div className="s2-wl-empty">
+                <div className="s2-wl-empty-icon">🔐</div>
+                <p>Please log in to view your wishlist.</p>
+                <button className="s2-wl-login-btn" onClick={() => setShowLoginModal(true)}>Login</button>
+              </div>
+            ) : wishlistProducts.length === 0 ? (
+              <div className="s2-wl-empty">
+                <div className="s2-wl-empty-icon">🤍</div>
+                <p>You haven't added any products to your wishlist yet.</p>
+                <button className="s2-wl-login-btn" onClick={() => setShopView('shop')}>Browse Products →</button>
+              </div>
+            ) : (
+              <div className="s2-wl-grid">
+                {wishlistProducts.map(p => {
+                  const urls = imgUrls(p);
+                  return (
+                    <div key={p.id} className="s2-wl-card">
+                      <div className="s2-wl-card-img" onClick={() => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); }}>
+                        {urls.length > 0
+                          ? <img src={imgSrc(urls[0])} alt={p.name} />
+                          : <div className="s2-wl-card-placeholder">💎</div>}
+                        {p.stockQty === 0 && <div className="s2-sold-ribbon">Sold Out</div>}
+                      </div>
+                      <div className="s2-wl-card-body">
+                        <div className="s2-wl-card-cat">{p.category}</div>
+                        <div className="s2-wl-card-name">{p.name}</div>
+                        <div className="s2-wl-card-price">
+                          ₹{Number(p.discountedPrice ?? p.sellingPrice).toFixed(2)}
+                          {p.discountedPrice && <span className="s2-wl-card-orig">₹{Number(p.sellingPrice).toFixed(0)}</span>}
+                        </div>
+                        <div className="s2-wl-card-actions">
+                          {p.stockQty > 0 ? (
+                            <button className="s2-wl-atc-btn" onClick={() => { addToCart(p); setShowCart(true); }}>Add to Cart</button>
+                          ) : (
+                            <span className="s2-wl-oos">Out of Stock</span>
+                          )}
+                          <button className="s2-wl-remove-btn" onClick={e => { toggleWishlist(p.id, e); setWishlistProducts(prev => prev.filter(x => x.id !== p.id)); }}>
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </main>
+      )}
 
       {/* ── Track Order page ── */}
       {shopView === 'track' && (
@@ -9363,6 +9692,11 @@ function ShopApp() {
                         {p.festiveOffer && p.stockQty > 0 && <div className="s2-new-badge" style={{background:'#dc2626'}}>🎉 Sale</div>}
                         {!p.festiveOffer && isNew && p.stockQty > 0 && <div className="s2-new-badge">NEW</div>}
                         {p.featured && <div className="s2-fav-badge">❤</div>}
+                        <button className={`s2-wl-btn ${wishlistIds.has(p.id) ? 's2-wl-btn-active' : ''}`}
+                          title={wishlistIds.has(p.id) ? 'Remove from Wishlist' : 'Save to Wishlist'}
+                          onClick={e => toggleWishlist(p.id, e)}>
+                          {wishlistIds.has(p.id) ? '❤️' : '🤍'}
+                        </button>
                         {urls.length > 0
                           ? <img src={imgSrc(urls[0])} alt={p.name} className="s2-card-img"
                               loading={pIdx < 4 ? 'eager' : 'lazy'}
@@ -9673,7 +10007,7 @@ function ShopApp() {
                     description: pdfBuyModal.title,
                     order_id: rzpOrderRes.data.razorpayOrderId,
                     prefill: { name: pdfForm.name, email: pdfForm.email },
-                    theme: { color: '#1E3A5F' },
+                    theme: { color: '#7B1D3A' },
                     handler: async (resp) => {
                       await axios.post(`${API}/public/digital/orders/${orderId}/confirm`, {
                         razorpayPaymentId: resp.razorpay_payment_id,
@@ -9715,6 +10049,92 @@ function ShopApp() {
         </div>
       )}
 
+      {/* ── Customer Login Modal ── */}
+      {showLoginModal && (
+        <div className="s2-login-overlay" onClick={() => setShowLoginModal(false)}>
+          <div className="s2-login-modal" onClick={e => e.stopPropagation()}>
+            <button className="s2-login-close" onClick={() => setShowLoginModal(false)} aria-label="Close">
+              <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M14 4L4 14M4 4l10 10" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
+            </button>
+
+            {/* Brand */}
+            <div className="s2-login-brand">
+              <img src={shopLogoSrc} alt={shopName} className="s2-login-logo" onError={e=>{e.currentTarget.onerror=null;e.currentTarget.src='/logo.png';}} />
+              <h2 className="s2-login-title">
+                {loginStep === 'phone' ? 'Welcome to ' : 'Verify your '}
+                <span className="s2-login-title-accent">{loginStep === 'phone' ? (shopName || 'ShopClaude') : 'number'}</span>
+              </h2>
+              <p className="s2-login-sub">
+                {loginStep === 'phone'
+                  ? 'Login or create an account using your mobile number.'
+                  : <>OTP sent to <strong>+91 {loginPhone.slice(0,2)}••••••{loginPhone.slice(-2)}</strong></>
+                }
+              </p>
+            </div>
+
+            {loginStep === 'phone' ? (
+              <div className="s2-login-body">
+                <label className="s2-login-label">Mobile Number</label>
+                <div className="s2-login-phone-row">
+                  <div className="s2-login-cc">
+                    <span className="s2-login-flag">🇮🇳</span>
+                    <span>+91</span>
+                  </div>
+                  <input className="s2-login-phone-input" type="tel" inputMode="numeric" maxLength={10}
+                    placeholder="Enter 10-digit number"
+                    value={loginPhone}
+                    onChange={e => { setLoginPhone(e.target.value.replace(/\D/g,'').slice(0,10)); setLoginError(''); }}
+                    onKeyDown={e => e.key === 'Enter' && loginPhone.length === 10 && handleSendOtp()}
+                    autoFocus />
+                </div>
+                {loginError && <p className="s2-login-error">{loginError}</p>}
+                <button className="s2-login-cta" disabled={loginLoading || loginPhone.length !== 10}
+                  onClick={handleSendOtp}>
+                  {loginLoading
+                    ? <><span className="s2-login-spinner" /> Sending OTP…</>
+                    : 'Continue with OTP →'}
+                </button>
+                <p className="s2-login-tos">
+                  By continuing, you agree to our{' '}
+                  <span style={{color:'#1E3A5F',fontWeight:600}}>Terms of Service</span> and{' '}
+                  <span style={{color:'#1E3A5F',fontWeight:600}}>Privacy Policy</span>.
+                </p>
+              </div>
+            ) : (
+              <div className="s2-login-body">
+                <label className="s2-login-label">Enter OTP</label>
+                <input className="s2-otp-input" type="tel" inputMode="numeric" maxLength={6}
+                  placeholder="• • • • • •"
+                  value={loginOtp}
+                  onChange={e => { setLoginOtp(e.target.value.replace(/\D/g,'').slice(0,6)); setLoginError(''); }}
+                  onKeyDown={e => e.key === 'Enter' && loginOtp.length === 6 && handleVerifyOtp()}
+                  autoFocus />
+                {loginError && <p className="s2-login-error">{loginError}</p>}
+                <button className="s2-login-cta" disabled={loginLoading || loginOtp.length !== 6}
+                  onClick={handleVerifyOtp}>
+                  {loginLoading
+                    ? <><span className="s2-login-spinner" /> Verifying…</>
+                    : 'Verify OTP'}
+                </button>
+                <div className="s2-login-otp-footer">
+                  {otpCountdown > 0 ? (
+                    <span className="s2-login-countdown">Resend OTP in <strong>{otpCountdown}s</strong></span>
+                  ) : (
+                    <button className="s2-login-resend-btn" onClick={() => { setLoginOtp(''); setLoginError(''); handleSendOtp(); }}>
+                      Resend OTP
+                    </button>
+                  )}
+                  <span className="s2-login-sep">·</span>
+                  <button className="s2-login-change-btn" onClick={() => { setLoginStep('phone'); setLoginOtp(''); setLoginError(''); }}>
+                    Change Number
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ── Footer ── */}
       <footer className="s2-footer">
         <div className="s2-footer-inner">
@@ -9732,6 +10152,7 @@ function ShopApp() {
             <div className="s2-footer-col">
               <div className="s2-footer-col-title">Help</div>
               <button className="s2-footer-link" onClick={() => setShopView('track')}>Track Order</button>
+              <button className="s2-footer-link" onClick={() => { setShopView('wishlist'); window.scrollTo(0,0); }}>My Wishlist</button>
               {shopInfo.phoneNumber
                 ? <a className="s2-footer-link" href={`https://wa.me/91${shopInfo.phoneNumber.replace(/\D/g,'')}`} target="_blank" rel="noopener noreferrer">WhatsApp Support</a>
                 : <span className="s2-footer-link" style={{opacity:0.5,cursor:'default'}} title="Shop hasn't set up a WhatsApp contact number yet">WhatsApp Support</span>
@@ -9851,7 +10272,7 @@ function SuperAdminApp() {
   if (!token) return (
     <div style={{minHeight:'100vh',display:'flex',margin:0,padding:0,fontFamily:'Inter,system-ui,sans-serif'}}>
       {/* ── Left: animated slider panel ── */}
-      <div style={{flex:1,background:'linear-gradient(145deg,#0A1628 0%,#1E3A5F 55%,#0D2240 100%)',display:'flex',flexDirection:'column',position:'relative',overflow:'hidden'}}>
+      <div style={{flex:1,background:'linear-gradient(145deg,#1A0610 0%,#2D0B1A 55%,#3D0F22 100%)',display:'flex',flexDirection:'column',position:'relative',overflow:'hidden'}}>
         {/* Orbs */}
         <div style={{position:'absolute',width:480,height:480,borderRadius:'50%',background:'rgba(245,151,30,0.12)',filter:'blur(100px)',top:-140,right:-80,pointerEvents:'none'}} />
         <div style={{position:'absolute',width:280,height:280,borderRadius:'50%',background:'rgba(99,102,241,0.13)',filter:'blur(80px)',bottom:-70,left:-50,pointerEvents:'none'}} />
@@ -9922,7 +10343,7 @@ function SuperAdminApp() {
   const activeCount   = tenants.filter(t => t.status === 'ACTIVE').length;
   const inactiveCount = tenants.filter(t => t.status !== 'ACTIVE').length;
   const paidTenants   = tenants.filter(t => t.status === 'ACTIVE' && (t.plan === 'STARTER' || t.plan === 'PRO'));
-  const monthlyRevenue = paidTenants.reduce((s, t) => s + (t.plan === 'PRO' ? 2499 : 999), 0);
+  const monthlyRevenue = paidTenants.reduce((s, t) => s + (t.plan === 'PRO' ? 1699 : 999), 0);
 
   const onboardedToday = tenants.filter(t => t.createdAt?.slice(0,10) === todayStr).length;
   const onboarded7d    = tenants.filter(t => t.createdAt?.slice(0,10) >= d7ago).length;
@@ -10128,7 +10549,7 @@ function SuperAdminApp() {
 
               {/* Revenue by time range */}
               {(() => {
-                const planAmt = t => t.plan==='PRO'?2499:t.plan==='STARTER'?999:0;
+                const planAmt = t => t.plan==='PRO'?1699:t.plan==='STARTER'?999:0;
                 const revToday   = tenants.filter(t=>t.createdAt?.slice(0,10)===todayStr).reduce((s,t)=>s+planAmt(t),0);
                 const rev7d      = tenants.filter(t=>t.createdAt?.slice(0,10)>=d7ago).reduce((s,t)=>s+planAmt(t),0);
                 const revMonth   = tenants.filter(t=>t.createdAt?.slice(0,7)===monthStr).reduce((s,t)=>s+planAmt(t),0);
@@ -10227,8 +10648,9 @@ function SuperAdminApp() {
                       {l:'STARTER', v:stats?.starterPlan??0, c:'#3b82f6'},
                       {l:'PRO',     v:stats?.proPlan??0,     c:'#8b5cf6'},
                     ]} size={130} />
+           
                     <div style={{flex:1}}>
-                      {[['FREE',stats?.freePlan??0,'#6b7280',0],['STARTER',stats?.starterPlan??0,'#3b82f6',999],['PRO',stats?.proPlan??0,'#8b5cf6',2499]].map(([l,v,c,price])=>(
+                      {[['FREE',stats?.freePlan??0,'#6b7280',0],['STARTER',stats?.starterPlan??0,'#3b82f6',999],['PRO',stats?.proPlan??0,'#8b5cf6',1699]].map(([l,v,c,price])=>(
                         <div key={l} style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:10}}>
                           <div style={{display:'flex',alignItems:'center',gap:8}}>
                             <div style={{width:12,height:12,borderRadius:3,background:c}} />
@@ -10261,7 +10683,7 @@ function SuperAdminApp() {
                   </thead>
                   <tbody>
                     {tenants.map((t,i) => {
-                      const subAmt = t.plan==='PRO' ? 2499 : t.plan==='STARTER' ? 999 : 0;
+                      const subAmt = t.plan==='PRO' ? 1699 : t.plan==='STARTER' ? 999 : 0;
                       return (
                       <tr key={t.id} style={{borderBottom:'1px solid #f3f4f6',background:i%2===0?'#fff':'#fafafa'}}>
                         <td style={{padding:'10px 16px',fontWeight:600,color:'#1f2937'}}>{t.name}</td>

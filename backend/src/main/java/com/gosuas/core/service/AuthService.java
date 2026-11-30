@@ -15,6 +15,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
+
 @Service
 @RequiredArgsConstructor
 public class AuthService {
@@ -93,6 +95,7 @@ public class AuthService {
             }
         }
 
+        String normalizedCycle = normalizeBillingCycle(request.billingCycle());
         Tenant tenant = Tenant.builder()
                 .name(request.shopName())
                 .subdomain(request.subdomain().toLowerCase())
@@ -103,6 +106,8 @@ public class AuthService {
                 .customDomain(request.customDomain())
                 .razorpayPaymentId(paymentId)
                 .razorpaySubscriptionId(subscriptionId)
+                .planExpiresAt(computePlanExpiry(plan, normalizedCycle))
+                .billingCycle(("FREE".equals(plan)) ? null : normalizedCycle)
                 .build();
         tenantRepository.save(tenant);
 
@@ -117,5 +122,25 @@ public class AuthService {
 
         String token = jwtUtil.generate(user.getId(), tenant.getId(), user.getRole(), tenant.getSubdomain());
         return new LoginResponse(token, user.getName(), user.getRole(), tenant.getName(), tenant.getSubdomain());
+    }
+
+    // ── Billing helpers ───────────────────────────────────────────────────────
+
+    /** Returns "YEARLY" if the input is "YEARLY" (case-insensitive), otherwise "MONTHLY". */
+    static String normalizeBillingCycle(String billingCycle) {
+        return "YEARLY".equalsIgnoreCase(billingCycle) ? "YEARLY" : "MONTHLY";
+    }
+
+    /**
+     * Computes the plan expiry for a new subscription.
+     * FREE plan → no expiry.
+     * MONTHLY → now + 1 month.
+     * YEARLY  → now + 15 months (12 paid + 3 free).
+     */
+    static LocalDateTime computePlanExpiry(String plan, String billingCycle) {
+        if (!"STARTER".equals(plan) && !"PRO".equals(plan)) return null;
+        return "YEARLY".equals(billingCycle)
+                ? LocalDateTime.now().plusMonths(15)
+                : LocalDateTime.now().plusMonths(1);
     }
 }

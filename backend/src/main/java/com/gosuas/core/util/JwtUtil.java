@@ -24,6 +24,18 @@ public class JwtUtil {
         return Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
     }
 
+    /** Customer storefront JWT — 7 days expiry, role = "CUSTOMER". */
+    public String generateCustomer(UUID customerId, UUID tenantId, String subdomain) {
+        return Jwts.builder()
+                .subject(customerId.toString())
+                .claim("role", "CUSTOMER")
+                .claim("tenantId", tenantId.toString())
+                .claim("subdomain", subdomain)
+                .expiration(new Date(System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000))
+                .signWith(getKey())
+                .compact();
+    }
+
     public String generate(UUID userId, UUID tenantId, String role, String subdomain) {
         var builder = Jwts.builder()
                 .subject(userId.toString())
