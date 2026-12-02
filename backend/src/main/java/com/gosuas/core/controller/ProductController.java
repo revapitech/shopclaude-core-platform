@@ -4,7 +4,6 @@ import com.gosuas.core.dto.ProductRequest;
 import com.gosuas.core.entity.Product;
 import com.gosuas.core.service.ProductService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
@@ -61,9 +60,11 @@ public class ProductController {
         return productService.update(id, request);
     }
 
+    // Returns 200 + {deactivated:true} when the product had order history and was deactivated
+    // instead of deleted (historical bills/orders must stay intact); otherwise {deactivated:false}.
     @DeleteMapping("/{id}")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable UUID id) {
-        productService.delete(id);
+    public ResponseEntity<java.util.Map<String, Boolean>> delete(@PathVariable UUID id) {
+        boolean deactivated = productService.delete(id);
+        return ResponseEntity.ok(java.util.Map.of("deactivated", deactivated));
     }
 }

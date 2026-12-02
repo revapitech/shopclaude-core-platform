@@ -164,16 +164,23 @@ public class PublicShopController {
                     .lineTotal(lineTotal)
                     .selectedColor((String) i.getOrDefault("selectedColor", null))
                     .selectedSize((String) i.getOrDefault("selectedSize", null))
+                    .selectedAttrsJson(toJsonOrNull(i.get("selectedAttrs")))
                     .build());
 
             total = total.add(lineTotal);
-            int updated = productRepository.decrementStock(product.getId(), tenantId, qty);
-            if (updated == 0) {
-                String colorLabel = (product.getColor() != null && !product.getColor().isBlank())
-                        ? " (" + product.getColor() + ")" : "";
-                throw new IllegalArgumentException(
-                        "Not enough stock for " + product.getName() + colorLabel
-                        + ". Only " + product.getStockQty() + " available.");
+            // trackStock=false means this product is sold without stock limits — only record
+            // the sale, never decrement (mirrors the combo-item branch below and BillService).
+            if (!Boolean.FALSE.equals(product.getTrackStock())) {
+                int updated = productRepository.decrementStock(product.getId(), tenantId, qty);
+                if (updated == 0) {
+                    String colorLabel = (product.getColor() != null && !product.getColor().isBlank())
+                            ? " (" + product.getColor() + ")" : "";
+                    throw new IllegalArgumentException(
+                            "Not enough stock for " + product.getName() + colorLabel
+                            + ". Only " + product.getStockQty() + " available.");
+                }
+            } else {
+                productRepository.incrementSoldCount(product.getId(), tenantId, qty);
             }
         }
 
@@ -276,6 +283,14 @@ public class PublicShopController {
             return ResponseEntity.ok(orders);
         }
         return ResponseEntity.badRequest().build();
+    }
+
+    // Serializes the cart item's generic {attrName: value} selection for storage; null input
+    // (attribute-less products, or orders placed before this existed) stays null.
+    private static String toJsonOrNull(Object selectedAttrs) {
+        if (selectedAttrs == null) return null;
+        try { return new ObjectMapper().writeValueAsString(selectedAttrs); }
+        catch (Exception e) { return null; }
     }
 
     // MAX-based, not COUNT-based — a failed/rolled-back order leaves a gap, which would make

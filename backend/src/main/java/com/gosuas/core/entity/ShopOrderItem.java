@@ -28,6 +28,12 @@ public class ShopOrderItem {
     private String selectedColor;
     private String selectedSize;
 
+    // Full generic attribute selection (e.g. {"Pages":"172","Weight":"500g"}), in addition to
+    // the legacy selectedColor/selectedSize above which other display code already reads.
+    // Null for orders placed before this field existed, or for attribute-less products.
+    @Column(name = "selected_attrs_json", columnDefinition = "TEXT")
+    private String selectedAttrsJson;
+
     /** Non-null when this line item represents a combo. */
     @Column(name = "offer_id")
     private UUID offerId;
