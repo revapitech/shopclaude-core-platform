@@ -64,6 +64,17 @@ jwt:
   secret: ${JWT_SECRET:change-me-before-deploying}
   expiration-ms: ${JWT_EXPIRY_MS:86400000}
 
+# Customer OTP login (storefront phone+OTP, see SmsService / CustomerAuthService).
+# FAST2SMS_API_KEY is read directly from the environment via Spring's relaxed binding
+# (FAST2SMS_API_KEY -> fast2sms.api.key) -- it does not need its own key here, but is
+# listed for discoverability. Without it, SmsService falls back to logging the OTP at
+# WARN level instead of sending a real SMS -- fine for local dev, but means no OTP ever
+# reaches a real phone on any environment where this isn't set (check the deployed
+# EnvironmentFile / CI secrets, not just this file, when customers report missing OTPs).
+fast2sms:
+  api:
+    key: ${FAST2SMS_API_KEY:}
+
 gosuas:
   init:
     # Set to false on fresh deployments that do not need the legacy Gosuas seed tenant.
