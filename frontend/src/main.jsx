@@ -4578,7 +4578,7 @@ function App() {
 
               function exportDamageByProductCsv() {
                 const rows = [['SKU','Product','Qty','Est. Value']];
-                damageByProduct.forEach(r => rows.push([r.sku, r.productName, r.qty, r.value ?? '']));
+                damageByProduct.forEach(r => rows.push([r.sku, r.name, r.qty, r.value ?? '']));
                 const csv = rows.map(r => r.map(c => '"' + String(c).replace(/"/g,'""') + '"').join(',')).join('\n');
                 const a = document.createElement('a');
                 a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
@@ -4588,7 +4588,7 @@ function App() {
 
               function exportDamageEntriesCsv() {
                 const rows = [['Entry No','Date','SKU','Product','Qty','Reason','Note']];
-                damageEntries.forEach(r => rows.push([r.entryNumber, r.date, r.sku, r.productName, r.qty, r.reason, r.note ?? '']));
+                damageEntries.forEach(r => rows.push([r.damageNo, r.date, r.sku, r.productName, r.damageQty, r.reason, r.notes ?? '']));
                 const csv = rows.map(r => r.map(c => '"' + String(c).replace(/"/g,'""') + '"').join(',')).join('\n');
                 const a = document.createElement('a');
                 a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
@@ -4670,7 +4670,7 @@ function App() {
                                 {damageByProduct.map((r,i) => (
                                   <tr key={i}>
                                     <td><code style={{fontSize:'0.8rem'}}>{r.sku}</code></td>
-                                    <td>{r.productName}</td>
+                                    <td>{r.name}</td>
                                     <td style={{textAlign:'right'}}>{r.qty}</td>
                                     <td style={{textAlign:'right',color:'var(--danger,#ef4444)'}}>
                                       {r.value != null ? '₹' + Number(r.value).toLocaleString('en-IN', {minimumFractionDigits:2,maximumFractionDigits:2}) : '—'}
@@ -4706,13 +4706,13 @@ function App() {
                               <tbody>
                                 {damageEntries.map((r,i) => (
                                   <tr key={i}>
-                                    <td><code style={{fontSize:'0.8rem'}}>{r.entryNumber}</code></td>
+                                    <td><code style={{fontSize:'0.8rem'}}>{r.damageNo}</code></td>
                                     <td style={{whiteSpace:'nowrap'}}>{r.date}</td>
                                     <td><code style={{fontSize:'0.8rem'}}>{r.sku}</code></td>
                                     <td>{r.productName}</td>
-                                    <td style={{textAlign:'right'}}>{r.qty}</td>
+                                    <td style={{textAlign:'right'}}>{r.damageQty}</td>
                                     <td>{r.reason}</td>
-                                    <td style={{color:'var(--text-muted)',fontSize:'0.85rem'}}>{r.note || '—'}</td>
+                                    <td style={{color:'var(--text-muted)',fontSize:'0.85rem'}}>{r.notes || '—'}</td>
                                   </tr>
                                 ))}
                               </tbody>
