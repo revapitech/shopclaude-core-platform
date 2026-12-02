@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import lombok.*;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -57,6 +58,11 @@ public class Bill {
 
     @PrePersist
     public void prePersist() {
-        this.billDate = LocalDateTime.now();
+        // LocalDateTime.now() silently inherits the JVM's default timezone, which differs
+        // between environments (observed IST locally vs. an unconfigured VPS default) even
+        // though every consumer of billDate (receipt printing, the Home dashboard's "today"
+        // comparison) already assumes it's UTC. Anchor explicitly so that assumption always
+        // holds, regardless of the server's OS/JVM timezone.
+        this.billDate = LocalDateTime.now(ZoneOffset.UTC);
     }
 }

@@ -1092,6 +1092,17 @@ function fmt(val) {
   return isNaN(n) ? '0.00' : n.toFixed(2);
 }
 
+// Every store in this app operates in Indian time, and bill timestamps are stored/transmitted
+// as UTC — so "today" must be resolved in Asia/Kolkata, not the browser's local timezone or raw
+// UTC (new Date().toISOString() flips to the previous day for the first ~5.5 hours of each IST
+// day). en-CA happens to format as YYYY-MM-DD, which sorts/compares the same as an ISO date.
+function istDateStr(date) {
+  return date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+function billDateObj(rawDate) {
+  return rawDate ? new Date(rawDate.endsWith('Z') ? rawDate : rawDate + 'Z') : null;
+}
+
 // Exports rows to a CSV file (opens directly in Excel/Sheets — no extra library needed).
 // columns: [{ label, key }] where key is a field name or a (row) => value function.
 function exportToCsv(filename, rows, columns) {
@@ -1959,6 +1970,7 @@ function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('sc_sidebar') === '1');
   const toggleSidebarCollapse = () => setSidebarCollapsed(v => { const n = !v; localStorage.setItem('sc_sidebar', n ? '1' : '0'); return n; });
   const [products, setProducts] = useState([]);
+  const [productsLoading, setProductsLoading] = useState(true);
   const EMPTY_FORM = { productType: 'OTHER', name: '', category: '', subcategory: '', sku: '', purchasePrice: '', sellingPrice: '', mrp: '', depositAmount: '', rentAmount: '', stockQty: '', variantGroups: [], combinations: [], showToWebsite: true, festiveOffer: false, rentalAvailable: false, trackStock: true, description: '', hsnCode: '', gstRate: '' };
   const [form, setForm] = useState(EMPTY_FORM);
   const makeEmptyImageSlots = (n) => Array.from({length:n}, () => ({file:null,preview:null}));
@@ -2015,6 +2027,7 @@ function App() {
   const [bulkPage, setBulkPage] = useState(1);
   const BULK_PAGE_SIZE = 20;
   const [bills, setBills] = useState([]);
+  const [billsLoading, setBillsLoading] = useState(true);
   const [showNotif, setShowNotif] = useState(false);
   const [customers, setCustomers] = useState([]);
   const [custViewId, setCustViewId]         = useState(null);
@@ -2303,14 +2316,14 @@ function App() {
     try {
       const res = await axios.get(`${API}/products`);
       setProducts(res.data);
-    } catch (e) {}
+    } catch (e) {} finally { setProductsLoading(false); }
   };
 
   const loadBills = async () => {
     try {
       const res = await axios.get(`${API}/bills`);
       setBills(res.data);
-    } catch (e) {}
+    } catch (e) {} finally { setBillsLoading(false); }
   };
 
   const loadSalesReturns = async () => {
@@ -2445,7 +2458,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (isLoggedIn) { loadProducts(); loadTenantInfo(); loadTenantCategories(); loadDigitalProducts(); loadExpenseSummary(); }
+    if (isLoggedIn) { loadProducts(); loadTenantInfo(); loadTenantCategories(); loadDigitalProducts(); loadExpenseSummary(); loadBills(); }
   }, [isLoggedIn]);
 
   useEffect(() => {
@@ -3218,6 +3231,7 @@ function App() {
       const res = await axios.post(`${API}/bills`, payload);
       setLastBill(res.data);
       setLastBillId(res.data.id);
+      setBills(prev => [...prev, res.data]);
       setCart([]);
       setDiscountInput('');
       setDiscountType('AMOUNT');
@@ -3539,8 +3553,11 @@ function App() {
 
         {/* Dashboard welcome + stats */}
         {(() => {
-          const todayStr = new Date().toISOString().slice(0,10);
-          const todayBills = bills.filter(b => (b.billDate || '').slice(0,10) === todayStr);
+          const todayStr = istDateStr(new Date());
+          const todayBills = bills.filter(b => {
+            const d = billDateObj(b.billDate);
+            return d && istDateStr(d) === todayStr;
+          });
           const todayRevenue = todayBills.reduce((s, b) => s + Number(b.grandTotal || 0), 0);
           const shopName = tenantInfo?.name || getSubdomain().replace(/[-_]/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
           const storeUrl = `https://${tenantInfo?.subdomain ?? getSubdomain()}.theshopclaude.com/shops`;
@@ -3563,15 +3580,15 @@ function App() {
                 <div className="dash-stat-tile">
                   <div className="dash-stat-icon dash-stat-icon--revenue"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--burgundy)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg></div>
                   <div className="dash-stat-body">
-                    <div className="dash-stat-value">₹{Number(todayRevenue).toLocaleString('en-IN',{maximumFractionDigits:0})}</div>
+                    {billsLoading ? <div className="dash-stat-skel" style={{width:'70%'}} /> : <div className="dash-stat-value">₹{Number(todayRevenue).toLocaleString('en-IN',{maximumFractionDigits:0})}</div>}
                     <div className="dash-stat-label">Today's Revenue</div>
-                    <div className="dash-stat-sub">{todayBills.length} bill{todayBills.length !== 1 ? 's' : ''} today</div>
+                    {billsLoading ? <div className="dash-stat-skel" style={{width:'50%'}} /> : <div className="dash-stat-sub">{todayBills.length} bill{todayBills.length !== 1 ? 's' : ''} today</div>}
                   </div>
                 </div>
                 <div className="dash-stat-tile">
                   <div className="dash-stat-icon dash-stat-icon--bills"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--c-teal)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg></div>
                   <div className="dash-stat-body">
-                    <div className="dash-stat-value">{bills.length.toLocaleString('en-IN')}</div>
+                    {billsLoading ? <div className="dash-stat-skel" style={{width:'45%'}} /> : <div className="dash-stat-value">{bills.length.toLocaleString('en-IN')}</div>}
                     <div className="dash-stat-label">Total Bills</div>
                     <div className="dash-stat-sub">all time</div>
                   </div>
@@ -3579,17 +3596,17 @@ function App() {
                 <div className="dash-stat-tile">
                   <div className="dash-stat-icon dash-stat-icon--products"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--c-amber)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="16.5" y1="9.4" x2="7.5" y2="4.21"/><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 002 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></div>
                   <div className="dash-stat-body">
-                    <div className="dash-stat-value">{products.length.toLocaleString('en-IN')}</div>
+                    {productsLoading ? <div className="dash-stat-skel" style={{width:'45%'}} /> : <div className="dash-stat-value">{products.length.toLocaleString('en-IN')}</div>}
                     <div className="dash-stat-label">Products</div>
-                    <div className="dash-stat-sub">{products.filter(p => (p.stockQty ?? 0) > 0).length} in stock</div>
+                    {productsLoading ? <div className="dash-stat-skel" style={{width:'60%'}} /> : <div className="dash-stat-sub">{products.filter(p => (p.stockQty ?? 0) > 0).length} in stock</div>}
                   </div>
                 </div>
                 <div className={`dash-stat-tile${lowStockItems.length > 0 ? ' dash-stat-tile--alert' : ''}`}>
                   <div className="dash-stat-icon dash-stat-icon--alerts"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={lowStockItems.length > 0 ? 'var(--c-red)' : 'var(--c-emerald)'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
                   <div className="dash-stat-body">
-                    <div className="dash-stat-value">{lowStockItems.length}</div>
+                    {productsLoading ? <div className="dash-stat-skel" style={{width:'30%'}} /> : <div className="dash-stat-value">{lowStockItems.length}</div>}
                     <div className="dash-stat-label">Stock Alerts</div>
-                    <div className="dash-stat-sub">{criticalItems.length > 0 ? `${criticalItems.length} out of stock` : lowStockItems.length === 0 ? 'All well-stocked' : 'low stock items'}</div>
+                    {productsLoading ? <div className="dash-stat-skel" style={{width:'65%'}} /> : <div className="dash-stat-sub">{criticalItems.length > 0 ? `${criticalItems.length} out of stock` : lowStockItems.length === 0 ? 'All well-stocked' : 'low stock items'}</div>}
                   </div>
                 </div>
               </div>
