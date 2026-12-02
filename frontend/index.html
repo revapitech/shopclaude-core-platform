@@ -1,1 +1,16 @@
-<div id="root"></div><script type="module" src="/src/main.jsx"></script>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Without this, mobile browsers render at a fake ~980px desktop viewport and zoom
+         out to fit the screen — every mobile @media breakpoint in the app's CSS is then
+         evaluated against that fake width and never fires on a real phone. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <link rel="icon" href="/logo.png" />
+    <title>ShopClaude</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
