@@ -15,6 +15,7 @@ import java.util.UUID;
 public interface TenantRepository extends JpaRepository<Tenant, UUID> {
     Optional<Tenant> findBySubdomain(String subdomain);
     boolean existsBySubdomain(String subdomain);
+    boolean existsByPhoneNumber(String phoneNumber);
 
     /**
      * Loads a tenant with a pessimistic write lock (SELECT … FOR UPDATE).

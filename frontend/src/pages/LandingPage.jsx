@@ -2,12 +2,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import './landing.css';
 import { tenantHomeUrl } from '../utils/getSubdomain.js';
 import { setToken } from '../utils/session.js';
+import { validateOwnerName, validateOwnerEmail, validatePhone, validateSignupPassword } from '../utils/signupValidation.js';
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8080/gosuas-core/api';
 
 function toSubdomain(name) {
   return name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
 }
+
+// ── Pricing constants (Basic Plan) ────────────────────────────────────────────
+// YEARLY_PRICE is the actual amount charged/sent to Razorpay for the yearly cycle.
+// ORIGINAL_YEARLY and EFFECTIVE_MONTHLY are derived, display-only figures — never charged.
+const MONTHLY_PRICE     = 999;
+const YEARLY_PRICE       = 9588;
+const ORIGINAL_YEARLY    = MONTHLY_PRICE * 12;
+const EFFECTIVE_MONTHLY  = YEARLY_PRICE / 12;
+const formatINR = (n) => n.toLocaleString('en-IN');
 
 const PLAN_CONFIG = {
   STARTER: {
@@ -22,8 +32,8 @@ const PLAN_CONFIG = {
       'Razorpay payment integration',
       'Analytics & daily reports',
     ],
-    monthly: { price: '₹999',   display: '₹999',   amount: 999,   period: 'per month' },
-    yearly:  { price: '₹9,588', display: '₹9,588', amount: 9588,  period: '15 months (12 paid + 3 free)', save: '3 Months Free' },
+    monthly: { price: `₹${formatINR(MONTHLY_PRICE)}`, display: `₹${formatINR(MONTHLY_PRICE)}`, amount: MONTHLY_PRICE, period: 'per month' },
+    yearly:  { price: `₹${formatINR(YEARLY_PRICE)}`,  display: `₹${formatINR(YEARLY_PRICE)}`,  amount: YEARLY_PRICE,  period: '15 months (12 paid + 3 free)', save: '3 Months Free' },
   },
 };
 
@@ -51,6 +61,8 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
+  const [step2Touched, setStep2Touched] = useState({});
+  const touchStep2 = (field) => setStep2Touched(t => ({ ...t, [field]: true }));
   const [selectedPlan, setSelectedPlan] = useState(initialPlan in PLAN_CONFIG ? initialPlan : 'STARTER');
   const [billingCycle, setBillingCycle] = useState(initialBillingCycle);
   const [error, setError] = useState('');
@@ -75,7 +87,12 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
 
   const canProceedStep1 = shopName.trim() && subdomain.length >= 3 && avail === 'ok' &&
     (domainType === 'subdomain' || customDomain.trim().length > 3);
-  const canProceedStep2 = ownerName.trim() && ownerEmail.trim() && password.length >= 6;
+
+  const ownerNameError  = validateOwnerName(ownerName);
+  const ownerEmailError = validateOwnerEmail(ownerEmail);
+  const phoneError      = validatePhone(phone);
+  const passwordError   = validateSignupPassword(password);
+  const canProceedStep2 = !ownerNameError && !ownerEmailError && !phoneError && !passwordError;
 
   const currentPricing = () => PLAN_CONFIG[selectedPlan][billingCycle];
 
@@ -86,8 +103,8 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          shopName, subdomain, ownerName, ownerEmail,
-          phoneNumber: phone, password, plan: selectedPlan,
+          shopName, subdomain, ownerName: ownerName.trim(), ownerEmail: ownerEmail.trim(),
+          phoneNumber: phone.trim(), password, plan: selectedPlan,
           billingCycle: billingCycle.toUpperCase(),
           customDomain: domainType === 'custom' ? customDomain : null,
           ...paymentData
@@ -276,25 +293,36 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
             {error && <div className="sc-error-box">{error}</div>}
             <div className="sc-form-row">
               <label className="sc-form-label">Your Name</label>
-              <input className="sc-form-input" placeholder="Full name" value={ownerName}
-                onChange={e => setOwnerName(e.target.value)} autoFocus />
+              <input className={`sc-form-input${step2Touched.ownerName && ownerNameError ? ' error' : ''}`}
+                placeholder="Full name" value={ownerName}
+                onChange={e => setOwnerName(e.target.value)}
+                onBlur={() => touchStep2('ownerName')} autoFocus />
+              {step2Touched.ownerName && ownerNameError && <div className="sc-field-error">{ownerNameError}</div>}
             </div>
             <div className="sc-form-row">
               <label className="sc-form-label">Email</label>
-              <input className="sc-form-input" type="email" placeholder="you@example.com"
-                value={ownerEmail} onChange={e => setOwnerEmail(e.target.value)} />
+              <input className={`sc-form-input${step2Touched.ownerEmail && ownerEmailError ? ' error' : ''}`}
+                type="email" placeholder="you@example.com"
+                value={ownerEmail} onChange={e => setOwnerEmail(e.target.value)}
+                onBlur={() => { setOwnerEmail(v => v.trim()); touchStep2('ownerEmail'); }} />
+              {step2Touched.ownerEmail && ownerEmailError && <div className="sc-field-error">{ownerEmailError}</div>}
             </div>
             <div className="sc-form-row">
               <label className="sc-form-label">Phone (optional)</label>
-              <input className="sc-form-input" type="tel" placeholder="+91 98765 43210"
-                value={phone} onChange={e => setPhone(e.target.value)} />
+              <input className={`sc-form-input${step2Touched.phone && phoneError ? ' error' : ''}`}
+                type="tel" inputMode="numeric" placeholder="9876543210" maxLength={10}
+                value={phone} onChange={e => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                onBlur={() => touchStep2('phone')} />
+              {step2Touched.phone && phoneError && <div className="sc-field-error">{phoneError}</div>}
             </div>
             <div className="sc-form-row">
               <label className="sc-form-label">Password</label>
               <div style={{ position: 'relative' }}>
-                <input className="sc-form-input" type={showPw ? 'text' : 'password'}
-                  placeholder="Min 6 characters" value={password}
+                <input className={`sc-form-input${step2Touched.password && passwordError ? ' error' : ''}`}
+                  type={showPw ? 'text' : 'password'}
+                  placeholder="Min 8 characters, with upper, lower, number & symbol" value={password}
                   onChange={e => setPassword(e.target.value)}
+                  onBlur={() => touchStep2('password')}
                   style={{ paddingRight: 44 }} />
                 <button type="button" onClick={() => setShowPw(!showPw)} style={{
                   position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)',
@@ -303,11 +331,16 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
                   {showPw ? '🙈' : '👁️'}
                 </button>
               </div>
+              {step2Touched.password && passwordError && <div className="sc-field-error">{passwordError}</div>}
             </div>
             <div className="sc-modal-btn-row">
               <button className="sc-btn-outline" onClick={() => setStep(1)}>← Back</button>
               <button className="sc-btn-purple" disabled={!canProceedStep2}
-                onClick={() => { setError(''); setStep(3); }} style={{ flex: 1, padding: '13px' }}>
+                onClick={() => {
+                  setStep2Touched({ ownerName: true, ownerEmail: true, phone: true, password: true });
+                  if (!canProceedStep2) return;
+                  setError(''); setStep(3);
+                }} style={{ flex: 1, padding: '13px' }}>
                 Choose Plan →
               </button>
             </div>
@@ -1022,22 +1055,25 @@ export default function LandingPage({ onSignIn = null }) {
             <div className="sc-pricing-price-wrap">
               <div className="sc-pricing-currency">₹</div>
               <div className="sc-pricing-amount" key={pricingCycle}>
-                {pricingCycle === 'monthly' ? '999' : '9,588'}
+                {pricingCycle === 'monthly' ? formatINR(MONTHLY_PRICE) : formatINR(YEARLY_PRICE)}
               </div>
+              {/* Always rendered (visibility-toggled, not unmounted) so the card never resizes on toggle */}
+              <div className="sc-pricing-year-suffix" style={{ visibility: pricingCycle === 'yearly' ? 'visible' : 'hidden' }} aria-hidden={pricingCycle !== 'yearly'}>/year</div>
+              <div className="sc-pricing-strike-yearly" style={{ visibility: pricingCycle === 'yearly' ? 'visible' : 'hidden' }} aria-hidden={pricingCycle !== 'yearly'}>₹{formatINR(ORIGINAL_YEARLY)}</div>
+            </div>
+            <div className="sc-pricing-effective-row" style={{ visibility: pricingCycle === 'yearly' ? 'visible' : 'hidden' }} aria-hidden={pricingCycle !== 'yearly'}>
+              <span className="sc-pricing-effective-monthly">₹{formatINR(EFFECTIVE_MONTHLY)}/month</span>
+              <span className="sc-pricing-strike-monthly">₹{formatINR(MONTHLY_PRICE)}/month</span>
             </div>
             <div className="sc-pricing-billing-info">
               {pricingCycle === 'monthly' ? 'Billed monthly · 1 month access' : 'Billed annually · upfront payment'}
             </div>
 
-            {pricingCycle === 'yearly' && (
-              <>
-                <div className="sc-pricing-free-badge">
-                  <span className="sc-free-glow-dot" />
-                  3 Months Free · 15 Months Total Access
-                </div>
-                <div className="sc-pricing-free-note">Pay for 12 months and get 3 additional months at no cost</div>
-              </>
-            )}
+            <div className="sc-pricing-free-badge" style={{ visibility: pricingCycle === 'yearly' ? 'visible' : 'hidden' }} aria-hidden={pricingCycle !== 'yearly'}>
+              <span className="sc-free-glow-dot" />
+              3 Months Free · 15 Months Total Access
+            </div>
+            <div className="sc-pricing-free-note" style={{ visibility: pricingCycle === 'yearly' ? 'visible' : 'hidden' }} aria-hidden={pricingCycle !== 'yearly'}>Pay for 12 months and get 3 additional months at no cost</div>
 
             <div className="sc-pricing-divider" />
 

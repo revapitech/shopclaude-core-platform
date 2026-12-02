@@ -16,6 +16,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -27,6 +28,14 @@ public class AuthService {
     private final JwtUtil jwtUtil;
     @Value("${razorpay.key.secret}")
     private String razorpayKeySecret;
+
+    // Letters/spaces (plus apostrophe/hyphen for names like "O'Brien" or "Anne-Marie");
+    // must start with a letter so digit-only or symbol-only input is rejected.
+    private static final Pattern NAME_PATTERN = Pattern.compile("^[A-Za-z][A-Za-z '-]{1,}$");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+    private static final Pattern PHONE_PATTERN = Pattern.compile("^[6-9]\\d{9}$");
+    private static final Pattern PASSWORD_PATTERN =
+            Pattern.compile("^(?=.*[A-Z])(?=.*[a-z])(?=.*\\d)(?=.*[^A-Za-z0-9]).{8,}$");
 
     public LoginResponse login(LoginRequest request) {
         String subdomain = request.subdomain() != null ? request.subdomain().trim().toLowerCase() : "";
@@ -59,8 +68,33 @@ public class AuthService {
 
     @Transactional
     public LoginResponse signup(SignupRequest request) {
+        String ownerName  = request.ownerName() != null ? request.ownerName().trim() : "";
+        String ownerEmail = request.ownerEmail() != null ? request.ownerEmail().trim() : "";
+        String phoneNumber = request.phoneNumber() != null ? request.phoneNumber().trim() : "";
+        String password    = request.password() != null ? request.password() : "";
+
+        if (!NAME_PATTERN.matcher(ownerName).matches()) {
+            throw new IllegalArgumentException("Enter a valid name (letters and spaces, minimum 2 characters).");
+        }
+        if (!EMAIL_PATTERN.matcher(ownerEmail).matches()) {
+            throw new IllegalArgumentException("Enter a valid email address.");
+        }
+        if (!phoneNumber.isEmpty() && !PHONE_PATTERN.matcher(phoneNumber).matches()) {
+            throw new IllegalArgumentException("Enter a valid 10-digit mobile number starting with 6-9.");
+        }
+        if (!PASSWORD_PATTERN.matcher(password).matches()) {
+            throw new IllegalArgumentException(
+                    "Password must be at least 8 characters and include an uppercase letter, a lowercase letter, a number, and a special character.");
+        }
+
         if (tenantRepository.existsBySubdomain(request.subdomain().toLowerCase())) {
             throw new IllegalArgumentException("Subdomain '" + request.subdomain() + "' is already taken");
+        }
+        if (userRepository.existsByEmail(ownerEmail)) {
+            throw new IllegalArgumentException("An account with this email already exists.");
+        }
+        if (!phoneNumber.isEmpty() && tenantRepository.existsByPhoneNumber(phoneNumber)) {
+            throw new IllegalArgumentException("An account with this phone number already exists.");
         }
 
         String plan = (request.plan() != null && !request.plan().isBlank()) ? request.plan().toUpperCase() : "FREE";
@@ -99,8 +133,8 @@ public class AuthService {
         Tenant tenant = Tenant.builder()
                 .name(request.shopName())
                 .subdomain(request.subdomain().toLowerCase())
-                .ownerEmail(request.ownerEmail())
-                .phoneNumber(request.phoneNumber())
+                .ownerEmail(ownerEmail)
+                .phoneNumber(phoneNumber.isEmpty() ? null : phoneNumber)
                 .plan(plan)
                 .status("ACTIVE")
                 .customDomain(request.customDomain())
@@ -113,10 +147,10 @@ public class AuthService {
 
         User user = User.builder()
                 .tenantId(tenant.getId())
-                .email(request.ownerEmail())
-                .passwordHash(passwordEncoder.encode(request.password()))
+                .email(ownerEmail)
+                .passwordHash(passwordEncoder.encode(password))
                 .role("OWNER")
-                .name(request.ownerName())
+                .name(ownerName)
                 .build();
         userRepository.save(user);
 

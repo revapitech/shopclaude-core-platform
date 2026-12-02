@@ -429,6 +429,7 @@
   font-size: 14px; outline: none; box-sizing: border-box; }
 .sc-form-input:focus { border-color: var(--sc-purple); }
 .sc-form-input.error { border-color: var(--sc-red); }
+.sc-field-error { font-size: 12px; color: var(--sc-red); margin-top: 4px; font-weight: 600; }
 .sc-subdomain-row { display: flex; align-items: center; gap: 0; }
 .sc-subdomain-prefix { background: var(--sc-gray-light); border: 2px solid var(--sc-border); border-right: none;
   padding: 12px 12px; border-radius: 8px 0 0 8px; font-size: 13px; color: var(--sc-gray); white-space: nowrap; }
@@ -739,7 +740,7 @@
 }
 
 /* Price */
-.sc-pricing-price-wrap { display: flex; align-items: flex-start; gap: 2px; line-height: 1; margin-bottom: 8px; }
+.sc-pricing-price-wrap { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 2px; line-height: 1; margin-bottom: 8px; }
 .sc-pricing-currency   { font-size: 26px; font-weight: 700; color: #7B1D3A; margin-top: 10px; }
 .sc-pricing-amount {
   font-size: 80px; font-weight: 900; color: #1A0D12;
@@ -749,6 +750,24 @@
 @keyframes sc-price-in {
   from { opacity:0; transform: translateY(-10px) scale(0.96); }
   to   { opacity:1; transform: translateY(0) scale(1); }
+}
+/* Yearly "/year" suffix + original-price strikethrough, shown next to the main amount */
+.sc-pricing-year-suffix {
+  font-size: 20px; font-weight: 600; color: #9B8B92;
+  margin-top: 10px; margin-left: 2px; align-self: flex-end;
+}
+.sc-pricing-strike-yearly {
+  font-size: 20px; font-weight: 600; color: #B9ADB2;
+  text-decoration: line-through; margin-top: 10px; margin-left: 10px; align-self: flex-end;
+}
+/* Effective-monthly row (yearly plan only): ₹799/month bold maroon + ₹999/month strikethrough */
+.sc-pricing-effective-row {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px;
+  margin-top: 2px; margin-bottom: 10px;
+}
+.sc-pricing-effective-monthly { font-size: 20px; font-weight: 800; color: #7B1D3A; }
+.sc-pricing-strike-monthly {
+  font-size: 14px; font-weight: 600; color: #B9ADB2; text-decoration: line-through;
 }
 .sc-pricing-billing-info { font-size: 14px; color: #9B8B92; margin-bottom: 16px; }
 
@@ -879,6 +898,9 @@
 @media (max-width: 640px) {
   .sc-pricing-card           { padding: 32px 24px; }
   .sc-pricing-amount         { font-size: 60px; letter-spacing: -2px; }
+  .sc-pricing-year-suffix    { font-size: 17px; }
+  .sc-pricing-strike-yearly  { font-size: 17px; }
+  .sc-pricing-effective-monthly { font-size: 18px; }
   .sc-pricing-features-new   { grid-template-columns: 1fr; }
   .sc-pricing-toggle-btn     { padding: 10px 20px; font-size: 13px; }
   .sc-toggle-save-chip       { font-size: 10px; padding: 2px 6px; }
@@ -887,6 +909,10 @@
   .sc-pricing-card        { padding: 28px 18px; }
   .sc-pricing-toggle-btn  { padding: 10px 14px; font-size: 12px; }
   .sc-pricing-amount      { font-size: 52px; letter-spacing: -2px; }
+  .sc-pricing-year-suffix    { font-size: 15px; margin-left: 0; }
+  .sc-pricing-strike-yearly  { font-size: 15px; margin-left: 6px; }
+  .sc-pricing-effective-monthly { font-size: 16px; }
+  .sc-pricing-strike-monthly    { font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sc-pricing-toggle-wrap, .sc-pricing-card-wrap { opacity: 1 !important; transform: none !important; transition: none !important; }
