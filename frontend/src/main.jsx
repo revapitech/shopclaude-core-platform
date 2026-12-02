@@ -7314,7 +7314,21 @@ function App() {
                       <div style={{width:130}}>
                         <label className="modal-label">Required Items *</label>
                         <input type="number" min={1} value={offerForm.requiredQty}
-                          onChange={e => setOfferForm(f => ({...f, requiredQty: parseInt(e.target.value)||1}))}
+                          onChange={e => {
+                            const raw = e.target.value;
+                            // Allow a temporary empty string while the user is clearing/retyping, and
+                            // any plain digit string (any length, for multi-digit quantities like 10,
+                            // 25, 100) -- do NOT fall back to 1 on every keystroke, that's what made
+                            // Backspace/Delete/clear-and-retype impossible. Reject anything else
+                            // (decimals, minus signs, "e") by re-asserting the last valid value instead
+                            // of letting the browser's number-input quirks leave it in the DOM.
+                            // Minimum-value validation happens on submit (saveOffer), not here.
+                            if (raw === '' || /^\d+$/.test(raw)) {
+                              setOfferForm(f => ({...f, requiredQty: raw}));
+                            } else {
+                              setOfferForm(f => ({...f}));
+                            }
+                          }}
                           style={{marginTop:4}} />
                       </div>
                     )}
