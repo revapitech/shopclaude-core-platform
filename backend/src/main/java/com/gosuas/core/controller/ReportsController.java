@@ -71,8 +71,23 @@ public class ReportsController {
             .filter(o -> o.getCreatedAt() != null && !o.getCreatedAt().isBefore(fromDt) && o.getCreatedAt().isBefore(toDt))
             .collect(Collectors.toList());
 
-        double onlineRevenue = shopOrders.stream().mapToDouble(o -> safeNum(o.getTotalAmount())).sum();
-        int    onlineOrders  = shopOrders.size();
+        // Cancelled orders must never count as revenue. Mirrors the Shopify "refunded" filter
+        // below. shopOrdersActive feeds every revenue-facing aggregate (onlineRevenue, the
+        // daily chart, top products); the full `shopOrders` list is kept only for the
+        // separate cancelled/refund stats so that money stays visibly apart from sales.
+        List<ShopOrder> shopOrdersActive = shopOrders.stream()
+            .filter(o -> !"CANCELLED".equalsIgnoreCase(o.getStatus()))
+            .collect(Collectors.toList());
+        List<ShopOrder> shopOrdersCancelled = shopOrders.stream()
+            .filter(o -> "CANCELLED".equalsIgnoreCase(o.getStatus()))
+            .collect(Collectors.toList());
+
+        double onlineRevenue = shopOrdersActive.stream().mapToDouble(o -> safeNum(o.getTotalAmount())).sum();
+        int    onlineOrders  = shopOrdersActive.size();
+
+        int    cancelledOnlineOrders = shopOrdersCancelled.size();
+        double cancelledOnlineAmount = shopOrdersCancelled.stream().mapToDouble(o -> safeNum(o.getTotalAmount())).sum();
+        double onlineRefundAmount    = shopOrdersCancelled.stream().mapToDouble(o -> safeNum(o.getRefundAmount())).sum();
 
         // ── Shopify imported orders ──────────────────────────────────────────
         List<OrderDetail> imported = orderDetailRepo.findAllByTenantId(tenantId).stream()
@@ -117,7 +132,7 @@ public class ReportsController {
             double posAmt = bills.stream()
                 .filter(b -> b.getBillDate() != null && !b.getBillDate().isBefore(dayStart) && b.getBillDate().isBefore(dayEnd))
                 .mapToDouble(b -> safeNum(b.getGrandTotal())).sum();
-            double onAmt = shopOrders.stream()
+            double onAmt = shopOrdersActive.stream()
                 .filter(o -> o.getCreatedAt() != null && !o.getCreatedAt().isBefore(dayStart) && o.getCreatedAt().isBefore(dayEnd))
                 .mapToDouble(o -> safeNum(o.getTotalAmount())).sum();
             double shAmt = imported.stream()
@@ -143,7 +158,7 @@ public class ReportsController {
             prodMap.get(name)[0] += i.getQuantity()  != null ? i.getQuantity()  : 0;
             prodMap.get(name)[1] += i.getLineTotal()  != null ? i.getLineTotal().longValue()  : 0;
         }));
-        shopOrders.forEach(o -> (o.getItems() != null ? o.getItems() : List.<ShopOrderItem>of()).forEach(i -> {
+        shopOrdersActive.forEach(o -> (o.getItems() != null ? o.getItems() : List.<ShopOrderItem>of()).forEach(i -> {
             String name = i.getProductName() != null ? i.getProductName() : "Unknown";
             prodMap.computeIfAbsent(name, k -> new long[]{0, 0});
             prodMap.get(name)[0] += i.getQuantity()  != null ? i.getQuantity()  : 0;
@@ -365,6 +380,11 @@ public class ReportsController {
         res.put("plNetResult",       plNetOperatingResult);
         res.put("plMarginPct",       plMarginPct);
         res.put("plStatus",          plStatus);
+
+        // Cancelled online orders — kept visibly separate from totalRevenue/plGrossSales above.
+        res.put("cancelledOnlineOrders", cancelledOnlineOrders);
+        res.put("cancelledOnlineAmount", cancelledOnlineAmount);
+        res.put("onlineRefundAmount",    onlineRefundAmount);
         return res;
     }
 

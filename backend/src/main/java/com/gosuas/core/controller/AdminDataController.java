@@ -3,8 +3,10 @@ package com.gosuas.core.controller;
 import com.gosuas.core.config.TenantContext;
 import com.gosuas.core.entity.*;
 import com.gosuas.core.repository.*;
+import com.gosuas.core.service.ShopOrderCancellationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -20,6 +22,8 @@ public class AdminDataController {
     private final OrderDetailRepository orderRepo;
     private final BillRepository billRepo;
     private final ShopOrderRepository shopOrderRepo;
+    private final TenantRepository tenantRepo;
+    private final ShopOrderCancellationService cancellationService;
 
     // ── Customers ────────────────────────────────────────────────────────────
     @GetMapping("/customers")
@@ -171,6 +175,7 @@ public class AdminDataController {
         });
 
         // 3. Online shop orders
+        Tenant tenantForCancellability = tenantRepo.findById(tenantId).orElse(null);
         shopOrderRepo.findAllByTenantId(tenantId).forEach(o -> {
             List<Map<String, Object>> items = o.getItems() != null
                 ? o.getItems().stream().map(i -> {
@@ -203,6 +208,14 @@ public class AdminDataController {
             m.put("state",             o.getState()          != null ? o.getState()          : "");
             m.put("country",           o.getCountry()        != null ? o.getCountry()        : "India");
             m.put("phone",             o.getCustomerPhone()  != null ? o.getCustomerPhone()  : "");
+            m.put("cancellable",         tenantForCancellability != null && cancellationService.isCancellable(o, tenantForCancellability));
+            m.put("cancellationReason",  o.getCancellationReason());
+            m.put("cancellationRemarks", o.getCancellationRemarks());
+            m.put("cancelledAt",         o.getCancelledAt() != null ? o.getCancelledAt().toString() : null);
+            m.put("cancelledByRole",     o.getCancelledByRole());
+            m.put("refundStatus",        o.getRefundStatus());
+            m.put("refundAmount",        o.getRefundAmount());
+            m.put("stockRestored",       o.isStockRestored());
             m.put("items",             items);
             all.add(m);
         });
@@ -217,9 +230,12 @@ public class AdminDataController {
         return all;
     }
 
-    // ── Update online order status (CONFIRMED → SHIPPED → DELIVERED, or CANCELLED) ──
+    // ── Update online order status (CONFIRMED → SHIPPED → DELIVERED) ──
+    // CANCELLED is intentionally excluded here — cancellation now requires a reason and
+    // triggers stock restoration / refund side-effects, so it must go through the dedicated
+    // /orders/{id}/cancel endpoint below, not this bare status-dropdown endpoint.
     private static final Set<String> ALLOWED_ORDER_STATUSES =
-        Set.of("PENDING", "CONFIRMED", "SHIPPED", "DELIVERED", "CANCELLED");
+        Set.of("PENDING", "CONFIRMED", "SHIPPED", "DELIVERED");
 
     @PutMapping("/orders/{id}/status")
     public ResponseEntity<?> updateOrderStatus(@PathVariable UUID id, @RequestBody Map<String, String> body) {
@@ -236,6 +252,42 @@ public class AdminDataController {
                 return ResponseEntity.ok(Map.of("id", o.getId().toString(), "status", o.getStatus()));
             })
             .orElse(ResponseEntity.notFound().build());
+    }
+
+    /**
+     * POST /api/admin/orders/{id}/cancel  { reason, remarks }
+     * Uses the same ShopOrderCancellationService as the customer-facing cancel endpoint —
+     * same eligibility rules, same stock-restore/refund handling, only the actor differs.
+     */
+    @PostMapping("/orders/{id}/cancel")
+    public ResponseEntity<?> cancelOrder(
+            @PathVariable UUID id, @RequestBody Map<String, String> body, Authentication auth) {
+        UUID tenantId = TenantContext.getTenantId();
+        UUID staffUserId = null;
+        if (auth != null && auth.getName() != null) {
+            try { staffUserId = UUID.fromString(auth.getName()); } catch (IllegalArgumentException ignored) { }
+        }
+        try {
+            ShopOrder cancelled = cancellationService.cancelOrder(
+                    id, tenantId, body.get("reason"), body.get("remarks"), "ADMIN", staffUserId);
+            return ResponseEntity.ok(Map.of("id", cancelled.getId().toString(), "status", cancelled.getStatus()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /** POST /api/admin/orders/{id}/refund-sync — fetches the live refund status from Razorpay. */
+    @PostMapping("/orders/{id}/refund-sync")
+    public ResponseEntity<?> syncRefundStatus(@PathVariable UUID id) {
+        UUID tenantId = TenantContext.getTenantId();
+        try {
+            ShopOrder order = cancellationService.syncRefundStatus(id, tenantId);
+            return ResponseEntity.ok(Map.of("id", order.getId().toString(), "refundStatus", order.getRefundStatus()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        } catch (RuntimeException e) {
+            return ResponseEntity.status(502).body(Map.of("error", e.getMessage()));
+        }
     }
 
     // ── Delete an order (any source) — for correcting mistaken entries ───────

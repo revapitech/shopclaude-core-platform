@@ -38,6 +38,42 @@ public class ShopOrder {
     private String razorpayPaymentId;
     private String paymentStatus;
 
+    // Opportunistic link to the logged-in StorefrontCustomer at checkout time (nullable —
+    // checkout remains guest-friendly; orders placed without login, or before this field
+    // existed, fall back to matching on customerPhone instead — see ShopOrderRepository).
+    @Column(name = "customer_id")
+    private UUID customerId;
+
+    // ── Cancellation (set only when status == "CANCELLED") ──────────────────────
+    @Column(name = "cancellation_reason")
+    private String cancellationReason;
+
+    @Column(name = "cancellation_remarks", columnDefinition = "TEXT")
+    private String cancellationRemarks;
+
+    @Column(name = "cancelled_by_role")
+    private String cancelledByRole; // CUSTOMER | ADMIN
+
+    @Column(name = "cancelled_by_user_id")
+    private UUID cancelledByUserId; // StorefrontCustomer.id or platform_user.id, per role above
+
+    @Column(name = "cancelled_at")
+    private LocalDateTime cancelledAt;
+
+    // Idempotency guard so a retried/duplicate cancel request never restores stock twice.
+    @Column(name = "stock_restored")
+    private boolean stockRestored;
+
+    // ── Refund (set only for prepaid orders that were cancelled) ────────────────
+    @Column(name = "refund_status")
+    private String refundStatus; // PENDING | INITIATED | PROCESSING | COMPLETED | FAILED
+
+    @Column(name = "refund_amount")
+    private BigDecimal refundAmount;
+
+    @Column(name = "refund_reference_id")
+    private String refundReferenceId; // Razorpay refund id
+
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, fetch = FetchType.EAGER)
     private List<ShopOrderItem> items;
 

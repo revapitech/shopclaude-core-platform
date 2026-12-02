@@ -984,6 +984,8 @@ function SSIcon({ name }) {
       return (<svg {...p}><path d="M6 2h12v20l-3-2-3 2-3-2-3 2z" /><circle cx="9.5" cy="9" r="1.2" /><circle cx="14.5" cy="14" r="1.2" /><path d="M9 15l6-6" /></svg>);
     case 'razorpay':
       return (<svg {...p}><rect x="2" y="5" width="20" height="14" rx="2.5" /><path d="M2 10h20" /><path d="M6 15h4" /></svg>);
+    case 'orders':
+      return (<svg {...p}><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><polyline points="9 22 9 12 15 12 15 22" /></svg>);
     default:
       return null;
   }
@@ -999,6 +1001,8 @@ function RowIcon({ name }) {
       return (<svg {...p}><path d="M6 9V3h12v6" /><rect x="4" y="9" width="16" height="7" rx="1" /><path d="M6 20h12v-5H6z" /></svg>);
     case 'trash':
       return (<svg {...p}><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v5M14 11v5" /></svg>);
+    case 'cancel':
+      return (<svg {...p}><circle cx="12" cy="12" r="10" /><line x1="8" y1="8" x2="16" y2="16" /></svg>);
     case 'kebab':
       return (<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg>);
     case 'chevron':
@@ -2024,6 +2028,11 @@ function App() {
   const [custSearch, setCustSearch] = useState('');
   const [orderSearch, setOrderSearch] = useState('');
   const [orderSourceFilter, setOrderSourceFilter] = useState('ALL');
+  const [orderStatusFilter, setOrderStatusFilter] = useState('ALL'); // ALL | CANCELLED
+  const [orderMenuOpen, setOrderMenuOpen] = useState(null);
+  const [cancelOrderModal, setCancelOrderModal] = useState(null); // { order, reason, remarks }
+  const [cancelOrderSubmitting, setCancelOrderSubmitting] = useState(false);
+  const [refundSyncingId, setRefundSyncingId] = useState(null);
   const [custPage, setCustPage] = useState(1);
   const [orderPage, setOrderPage] = useState(1);
   const [ordersLoading, setOrdersLoading] = useState(false);
@@ -2255,6 +2264,7 @@ function App() {
       if (shopEditModal?.gstin !== undefined) infoUpdate.gstin = shopEditModal.gstin;
       infoUpdate.gstRegistered = String(shopEditModal?.gstRegistered || false);
       if (shopEditModal?.supplyType) infoUpdate.supplyType = shopEditModal.supplyType;
+      infoUpdate.allowConfirmedOrderCancellation = String(shopEditModal?.allowConfirmedOrderCancellation !== false);
       if (Object.keys(infoUpdate).length > 0) {
         const res = await axios.put(`${API}/tenant/info`, infoUpdate);
         setTenantInfo(res.data);
@@ -2496,6 +2506,41 @@ function App() {
   const refreshOrders = () => {
     setOrdersLoading(true);
     axios.get(`${API}/admin/orders`).then(r => setOrders(r.data)).catch(() => {}).finally(() => setOrdersLoading(false));
+  };
+
+  const openCancelOrderModal = (order) => {
+    setCancelOrderModal({ order, reason: '', remarks: '' });
+  };
+
+  const submitCancelOrder = async () => {
+    if (!cancelOrderModal?.reason) return;
+    setCancelOrderSubmitting(true);
+    try {
+      await axios.post(`${API}/admin/orders/${cancelOrderModal.order.id}/cancel`, {
+        reason: cancelOrderModal.reason,
+        remarks: cancelOrderModal.remarks,
+      });
+      setCancelOrderModal(null);
+      showToast('Order cancelled');
+      refreshOrders();
+    } catch (err) {
+      showToast('Failed to cancel order: ' + (err.response?.data?.error || err.message), 'error');
+    } finally {
+      setCancelOrderSubmitting(false);
+    }
+  };
+
+  const syncRefundStatus = async (order) => {
+    setRefundSyncingId(order.id);
+    try {
+      await axios.post(`${API}/admin/orders/${order.id}/refund-sync`);
+      showToast('Refund status updated');
+      refreshOrders();
+    } catch (err) {
+      showToast('Failed to check refund status: ' + (err.response?.data?.error || err.message), 'error');
+    } finally {
+      setRefundSyncingId(null);
+    }
   };
 
   // ── Rental register handlers ──
@@ -3304,7 +3349,7 @@ function App() {
                   onError={e => { e.currentTarget.onerror = null; e.currentTarget.style.display = 'none'; }} />
               : <div className="sidebar-logo-img" style={{display:'flex',alignItems:'center',justifyContent:'center',background:'rgba(255,255,255,0.15)'}}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.7)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg></div>
             }
-            <button title="Edit shop name & logo" onClick={() => { setShopEditModal({name: tenantInfo?.name || '', address: tenantInfo?.shopAddress || '', phoneNumber: tenantInfo?.phoneNumber || '', bankAccountNumber: tenantInfo?.bankAccountNumber || '', confirmBankAccountNumber: tenantInfo?.bankAccountNumber || '', bankAccountHolderName: tenantInfo?.bankAccountHolderName || '', bankIfscCode: tenantInfo?.bankIfscCode || '', bankBranchName: tenantInfo?.bankBranchName || '', razorpayMerchantKeyId: tenantInfo?.razorpayMerchantKeyId || '', razorpayMerchantKeySecret: '', gstin: tenantInfo?.gstin || '', gstRegistered: tenantInfo?.gstRegistered || false, supplyType: tenantInfo?.supplyType || 'INTRA'}); setRzpHelpOpen(false); setShopLogoFile(null); setShopLogoPreview(null); }}
+            <button title="Edit shop name & logo" onClick={() => { setShopEditModal({name: tenantInfo?.name || '', address: tenantInfo?.shopAddress || '', phoneNumber: tenantInfo?.phoneNumber || '', bankAccountNumber: tenantInfo?.bankAccountNumber || '', confirmBankAccountNumber: tenantInfo?.bankAccountNumber || '', bankAccountHolderName: tenantInfo?.bankAccountHolderName || '', bankIfscCode: tenantInfo?.bankIfscCode || '', bankBranchName: tenantInfo?.bankBranchName || '', razorpayMerchantKeyId: tenantInfo?.razorpayMerchantKeyId || '', razorpayMerchantKeySecret: '', gstin: tenantInfo?.gstin || '', gstRegistered: tenantInfo?.gstRegistered || false, supplyType: tenantInfo?.supplyType || 'INTRA', allowConfirmedOrderCancellation: tenantInfo?.allowConfirmedOrderCancellation !== false}); setRzpHelpOpen(false); setShopLogoFile(null); setShopLogoPreview(null); }}
               style={{position:'absolute',bottom:-4,right:-4,width:20,height:20,background:'#fff',border:'1.5px solid #d1d5db',borderRadius:'50%',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,padding:0,lineHeight:1}}>
               ✏️
             </button>
@@ -4342,6 +4387,8 @@ function App() {
               { label:'Avg Order Value',    value: `₹${fmt(s.avgOrderValue)}`,           color:'#4F46E5', sub: 'Across all channels' },
               { label:'POS Discount Given', value: `₹${fmt(s.offlineDiscount)}`,         color:'#F97316', sub: 'Total discounts offline' },
               { label:'Refunds',            value: `₹${fmt(s.refundAmount)}`,            color:'#DC2626', sub: `${s.refundCount} orders refunded` },
+              { label:'Cancelled Orders',   value: s.cancelledOnlineOrders || 0,         color:'#C2410C', sub: `₹${fmt(s.cancelledOnlineAmount)} — excluded from revenue above` },
+              { label:'Online Refunds',     value: `₹${fmt(s.onlineRefundAmount)}`,      color:'#C2410C', sub: 'From cancelled online orders' },
               ...(tenantInfo?.subdomain === 'gosuas' ? [
                 { label:'Rental Deposits Returned', value: `₹${fmt(s.rentalReturnAmount)}`, color:'#D97706',
                   sub: `${s.rentalReturnCount} returned · not counted in revenue${s.rentalDeductionAmount > 0 ? ` · ₹${fmt(s.rentalDeductionAmount)} deducted for damage` : ''}` },
@@ -5309,7 +5356,9 @@ function App() {
         {activePage === 'orders' && (() => {
           const q = orderSearch.toLowerCase();
           const srcFiltered = orders.filter(o => orderSourceFilter==='ALL' || o.source===orderSourceFilter);
-          const filtered = srcFiltered.filter(o => !q || [o.orderNumber,o.customerName,o.customerContact,o.city].join(' ').toLowerCase().includes(q));
+          const statusFiltered = srcFiltered.filter(o => orderStatusFilter==='ALL' || (o.fulfillmentStatus||'').toLowerCase()==='cancelled');
+          const filtered = statusFiltered.filter(o => !q || [o.orderNumber,o.customerName,o.customerContact,o.city].join(' ').toLowerCase().includes(q));
+          const cancelledCount = srcFiltered.filter(o => (o.fulfillmentStatus||'').toLowerCase()==='cancelled').length;
           const totalOrdPages = Math.max(1, Math.ceil(filtered.length / PAGE_ROWS));
           const safeOrdPage = Math.min(orderPage, totalOrdPages);
           const ordSlice = filtered.slice((safeOrdPage-1)*PAGE_ROWS, safeOrdPage*PAGE_ROWS);
@@ -5375,6 +5424,15 @@ function App() {
                   </button>
                 ))}
               </div>
+              <div className="order-src-filters">
+                {['ALL','CANCELLED'].map(st => (
+                  <button key={st} className={`src-filter-btn ${orderStatusFilter===st?'src-active':''}`}
+                    onClick={() => { setOrderStatusFilter(st); setOrderPage(1); }}>
+                    {st==='ALL'?'All Statuses':'Cancelled'}
+                    {st==='CANCELLED' && <span className="src-count">{cancelledCount}</span>}
+                  </button>
+                ))}
+              </div>
               <span className="cust-count">{filtered.length} orders</span>
               <button onClick={refreshOrders} className="export-csv-btn" disabled={ordersLoading} style={{marginLeft:'auto'}}>
                 {ordersLoading ? '...' : '↻ Refresh'}
@@ -5401,12 +5459,14 @@ function App() {
                         <td className="td-amt">₹{Number(o.total||0).toLocaleString('en-IN',{maximumFractionDigits:2})}</td>
                         <td><span className="pay-badge">{o.paymentMethod || '—'}</span></td>
                         <td onClick={e => e.stopPropagation()}>
-                          {o.source === 'ONLINE' ? (
+                          {(o.fulfillmentStatus||'').toLowerCase() === 'cancelled' ? (
+                            <span className="status-badge status-cancelled">Cancelled</span>
+                          ) : o.source === 'ONLINE' ? (
                             <select
                               value={(o.fulfillmentStatus||'pending').toUpperCase()}
                               onChange={e => updateOrderStatus(o.id, e.target.value)}
                               className={statusSelectClass(o.fulfillmentStatus)}>
-                              {['PENDING','CONFIRMED','SHIPPED','DELIVERED','CANCELLED'].map(s => (
+                              {['PENDING','CONFIRMED','SHIPPED','DELIVERED'].map(s => (
                                 <option key={s} value={s}>{s.charAt(0)+s.slice(1).toLowerCase()}</option>
                               ))}
                             </select>
@@ -5418,8 +5478,13 @@ function App() {
                           )}
                         </td>
                         <td className="td-expand">{expandedOrder===o.id?'▲':'▼'}</td>
-                        <td>
-                          <button className="delete-btn" onClick={e => { e.stopPropagation(); deleteOrder(o); }}>Delete</button>
+                        <td onClick={e => e.stopPropagation()}>
+                          <RowActionMenu id={`ord-${o.id}`} openId={orderMenuOpen} setOpenId={setOrderMenuOpen} items={[
+                            ...(o.source === 'ONLINE' && o.cancellable ? [
+                              { icon: 'cancel', label: 'Cancel Order', onClick: () => openCancelOrderModal(o) },
+                            ] : []),
+                            { icon: 'trash', label: 'Delete Order', onClick: () => deleteOrder(o) },
+                          ]} />
                         </td>
                       </tr>
                       {expandedOrder===o.id && (
@@ -5475,6 +5540,39 @@ function App() {
                                   </div>
                                 );
                               })()}
+                              {(o.fulfillmentStatus||'').toLowerCase() === 'cancelled' && (
+                                <div style={{ display:'flex', gap:24, flexWrap:'wrap', marginBottom:10, padding:'12px 16px', background:'#FFF7ED', borderRadius:8, border:'1px solid #FED7AA' }}>
+                                  <div style={{ minWidth:200 }}>
+                                    <div style={{ fontSize:11, fontWeight:700, color:'#C2410C', letterSpacing:0.5, marginBottom:6 }}>CANCELLATION</div>
+                                    <div style={{ fontSize:13, color:'#1f2937', lineHeight:1.8 }}>
+                                      <div><span style={{color:'#6B7280',fontSize:11}}>Reason:</span> {o.cancellationReason || '—'}</div>
+                                      {o.cancellationRemarks && <div><span style={{color:'#6B7280',fontSize:11}}>Remarks:</span> {o.cancellationRemarks}</div>}
+                                      <div><span style={{color:'#6B7280',fontSize:11}}>Cancelled by:</span> {o.cancelledByRole || '—'}</div>
+                                      <div><span style={{color:'#6B7280',fontSize:11}}>Cancelled at:</span> {o.cancelledAt ? new Date(o.cancelledAt).toLocaleString('en-IN') : '—'}</div>
+                                      <div><span style={{color:'#6B7280',fontSize:11}}>Stock restored:</span> {o.stockRestored ? 'Yes' : 'No'}</div>
+                                    </div>
+                                  </div>
+                                  {o.refundStatus && (
+                                    <div style={{ minWidth:160 }}>
+                                      <div style={{ fontSize:11, fontWeight:700, color:'#C2410C', letterSpacing:0.5, marginBottom:6 }}>REFUND</div>
+                                      <div style={{ fontSize:13, color:'#1f2937', lineHeight:1.8 }}>
+                                        <div>
+                                          <span style={{color:'#6B7280',fontSize:11}}>Status:</span>{' '}
+                                          <span className={`status-badge status-${o.refundStatus.toLowerCase()==='completed' ? 'refunded' : o.refundStatus.toLowerCase()}`}>{o.refundStatus}</span>
+                                        </div>
+                                        {o.refundAmount != null && <div><span style={{color:'#6B7280',fontSize:11}}>Amount:</span> ₹{Number(o.refundAmount).toFixed(2)}</div>}
+                                      </div>
+                                      {o.refundStatus === 'PROCESSING' && (
+                                        <button onClick={e => { e.stopPropagation(); syncRefundStatus(o); }}
+                                          disabled={refundSyncingId === o.id}
+                                          style={{marginTop:8,background:'#fff',color:'#C2410C',border:'1.5px solid #FED7AA',borderRadius:8,padding:'6px 12px',fontSize:12,fontWeight:700,cursor:'pointer'}}>
+                                          {refundSyncingId === o.id ? 'Checking…' : '🔄 Check Refund Status'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                               <table className="order-items-table">
                                 <thead><tr><th>Product</th><th>SKU / Barcode</th><th>Variant</th><th>Qty</th><th>Price</th><th>Subtotal</th></tr></thead>
                                 <tbody>
@@ -7655,6 +7753,28 @@ function App() {
                   </div>
                 )}
               </section>
+
+              {/* ── Order cancellation policy ── */}
+              <section className="ss-sec">
+                <div className="ss-sec-head">
+                  <span className="ss-sec-icon"><SSIcon name="orders" /></span>
+                  <div>
+                    <h4>Order Cancellation Policy</h4>
+                    <p>Controls how far into the pipeline a customer can still cancel an order themselves.</p>
+                  </div>
+                </div>
+                <label className="ss-toggle-row">
+                  <span>
+                    <b>Allow cancelling Confirmed orders</b>
+                    <small>When off, customers can only self-cancel while an order is still Pending. Admins can always cancel Pending/Confirmed orders either way.</small>
+                  </span>
+                  <span className="ss-switch">
+                    <input type="checkbox" role="switch" checked={shopEditModal.allowConfirmedOrderCancellation !== false}
+                      onChange={e => setShopEditModal(m => ({...m, allowConfirmedOrderCancellation: e.target.checked}))} />
+                    <span className="ss-slider" />
+                  </span>
+                </label>
+              </section>
             </div>
 
             <div className="ss-foot">
@@ -7958,6 +8078,41 @@ function App() {
             <div className="modal-actions">
               <button className="modal-cancel" onClick={() => setConfirmDialog(null)}>Cancel</button>
               <button className="modal-danger" onClick={confirmDialog.onConfirm}>{confirmDialog.confirmLabel || 'Delete'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Cancel Order modal (admin) ── */}
+      {cancelOrderModal && (
+        <div className="modal-overlay" onClick={() => !cancelOrderSubmitting && setCancelOrderModal(null)}>
+          <div className="modal-box" style={{maxWidth:420}} onClick={e => e.stopPropagation()}>
+            <h3>Cancel Order {cancelOrderModal.order.orderNumber}</h3>
+            <p style={{color:'#555',fontSize:14,margin:'10px 0 16px'}}>
+              This restores stock for every item on the order{cancelOrderModal.order.financialStatus==='paid' ? ' and initiates a refund' : ''}. This cannot be undone.
+            </p>
+            <label className="modal-label">Cancellation Reason</label>
+            <select value={cancelOrderModal.reason}
+              onChange={e => setCancelOrderModal(m => ({...m, reason: e.target.value}))}
+              style={{width:'100%',padding:'9px 10px',border:'1.5px solid #e5e7eb',borderRadius:8,fontSize:13,background:'#fff',marginBottom:12}}>
+              <option value="">— Select reason —</option>
+              <option value="CHANGE_OF_MIND">Change of Mind</option>
+              <option value="ORDERED_BY_MISTAKE">Ordered by Mistake</option>
+              <option value="FOUND_BETTER_PRICE">Found a Better Price</option>
+              <option value="DELIVERY_DELAYED">Delivery Taking Too Long</option>
+              <option value="ITEM_NOT_NEEDED">Item No Longer Needed</option>
+              <option value="OTHER">Other</option>
+            </select>
+            <label className="modal-label">Remarks (optional)</label>
+            <textarea rows={2} style={{width:'100%',padding:'9px 10px',border:'1.5px solid #e5e7eb',borderRadius:8,fontSize:13,resize:'vertical',boxSizing:'border-box',marginBottom:16}}
+              placeholder="Additional notes…"
+              value={cancelOrderModal.remarks}
+              onChange={e => setCancelOrderModal(m => ({...m, remarks: e.target.value}))} />
+            <div className="modal-actions">
+              <button className="modal-cancel" disabled={cancelOrderSubmitting} onClick={() => setCancelOrderModal(null)}>Back</button>
+              <button className="modal-danger" disabled={!cancelOrderModal.reason || cancelOrderSubmitting} onClick={submitCancelOrder}>
+                {cancelOrderSubmitting ? 'Cancelling…' : 'Cancel Order'}
+              </button>
             </div>
           </div>
         </div>
@@ -8283,6 +8438,15 @@ function ShopApp() {
   const [pendingWishlistId, setPendingWishlistId] = useState(null);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [wishlistProducts, setWishlistProducts] = useState([]);
+  const [myOrders, setMyOrders] = useState(null);
+  const [myOrdersLoading, setMyOrdersLoading] = useState(false);
+  const [myOrdersError, setMyOrdersError] = useState('');
+  const [cancelModalOrder, setCancelModalOrder] = useState(null); // the order object being cancelled
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelRemarks, setCancelRemarks] = useState('');
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [cancelSuccess, setCancelSuccess] = useState('');
 
   useEffect(() => {
     const sub = getSubdomain();
@@ -8316,6 +8480,47 @@ function ShopApp() {
     const auth = { headers: { Authorization: `Bearer ${customerToken}` } };
     axios.get(`${API}/customer/wishlist`, auth).then(r => setWishlistProducts(r.data)).catch(() => {});
   }, [shopView, customerToken]);
+
+  const loadMyOrders = () => {
+    if (!customerToken) return;
+    setMyOrdersLoading(true);
+    setMyOrdersError('');
+    axios.get(`${API}/customer/orders`, customerAuthHeaders())
+      .then(r => setMyOrders(r.data))
+      .catch(() => setMyOrdersError('Could not load your orders. Please try again.'))
+      .finally(() => setMyOrdersLoading(false));
+  };
+
+  // Fetch "My Orders" when navigating to that view
+  useEffect(() => {
+    if (shopView !== 'orders' || !customerToken) return;
+    loadMyOrders();
+  }, [shopView, customerToken]);
+
+  const openCancelModal = (order) => {
+    setCancelModalOrder(order);
+    setCancelReason('');
+    setCancelRemarks('');
+    setCancelError('');
+  };
+
+  const submitCancelOrder = async () => {
+    if (!cancelReason) return;
+    setCancelSubmitting(true);
+    setCancelError('');
+    try {
+      await axios.post(`${API}/customer/orders/${cancelModalOrder.id}/cancel`,
+        { reason: cancelReason, remarks: cancelRemarks }, customerAuthHeaders());
+      setCancelModalOrder(null);
+      setCancelSuccess('Your order has been cancelled.');
+      setTimeout(() => setCancelSuccess(''), 5000);
+      loadMyOrders();
+    } catch (e) {
+      setCancelError(e.response?.data?.error || 'Could not cancel this order. Please try again.');
+    } finally {
+      setCancelSubmitting(false);
+    }
+  };
 
   // OTP resend countdown
   useEffect(() => {
@@ -8489,6 +8694,10 @@ function ShopApp() {
           selectedBarcodes: i.selectedBarcodes,
           quantity: i.qty,
         })),
+        // Opportunistic — only present when the customer happens to be logged in at
+        // checkout. Guest checkout is unaffected either way. Lets "My Orders" resolve
+        // this order by account rather than only by phone match.
+        ...(customer?.id ? { customerId: customer.id } : {}),
       };
 
       new window.Razorpay({
@@ -9350,6 +9559,63 @@ function ShopApp() {
     </div>
   );
 
+  // Shared order-card renderer — used by both the (unauthenticated, read-only) Track
+  // Order page and the (authenticated) My Orders page, so they never drift apart.
+  const renderOrderCard = (order, { showCancel } = {}) => {
+    const stepIdx = STATUS_STEPS.indexOf(order.status);
+    const addr = formatAddress(order);
+    return (
+      <div key={order.id} className="s2-track-card">
+        <div className="s2-track-card-hdr">
+          <div>
+            <div className="s2-track-order-no">{order.orderNo}</div>
+            <div className="s2-track-date">{order.createdAt ? new Date(order.createdAt).toLocaleString('en-IN') : ''}</div>
+          </div>
+          <span className={`s2-status-badge s2-status-${order.status?.toLowerCase()}`}>
+            {STATUS_ICONS[order.status]} {STATUS_LABELS[order.status] || order.status}
+          </span>
+        </div>
+        {order.status !== 'CANCELLED' && (
+          <div className="s2-track-steps">
+            {STATUS_STEPS.map((s, i) => (
+              <React.Fragment key={s}>
+                <div className="s2-step">
+                  <div className={`s2-step-dot ${i <= stepIdx ? 's2-step-done' : ''}`}>{i < stepIdx ? '✓' : i === stepIdx ? '●' : ''}</div>
+                  <div className={`s2-step-lbl ${i <= stepIdx ? 's2-step-done' : ''}`}>{STATUS_LABELS[s]}</div>
+                </div>
+                {i < STATUS_STEPS.length - 1 && <div className={`s2-step-line ${i < stepIdx ? 's2-step-done' : ''}`} />}
+              </React.Fragment>
+            ))}
+          </div>
+        )}
+        {order.status === 'CANCELLED' && (
+          <div className="s2-track-cancel-info">
+            <div><b>Reason:</b> {order.cancellationReason || '—'}</div>
+            {order.cancellationRemarks && <div><b>Remarks:</b> {order.cancellationRemarks}</div>}
+            {order.cancelledAt && <div><b>Cancelled on:</b> {new Date(order.cancelledAt).toLocaleString('en-IN')}</div>}
+            {order.refundStatus && (
+              <div>
+                <b>Refund:</b>{' '}
+                <span className={`s2-refund-badge s2-refund-${order.refundStatus.toLowerCase()}`}>{order.refundStatus}</span>
+                {order.refundAmount != null && <> — ₹{Number(order.refundAmount).toFixed(2)}</>}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="s2-track-items">
+          {(order.items || []).map((item, idx) => (
+            <div key={idx} className="s2-track-item"><span>{item.productName} × {item.quantity}</span><span>₹{Number(item.lineTotal).toFixed(2)}</span></div>
+          ))}
+          <div className="s2-track-total"><span>Total</span><strong>₹{Number(order.totalAmount).toFixed(2)}</strong></div>
+        </div>
+        {addr && <div className="s2-track-addr"><b>Delivery:</b> {addr}</div>}
+        {showCancel && order.cancellable && (
+          <button className="s2-cancel-order-btn" onClick={() => openCancelModal(order)}>Cancel Order</button>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="s2-app">
 
@@ -9427,6 +9693,7 @@ function ShopApp() {
                   <div className="s2-account-menu" onClick={() => setShowAccountMenu(false)}>
                     <div className="s2-account-menu-phone">+91 {customer.phone}</div>
                     {customer.name && <div className="s2-account-menu-name">{customer.name}</div>}
+                    <button className="s2-account-menu-item" onClick={() => { setShopView('orders'); window.scrollTo({top:0,behavior:'smooth'}); }}>📦 My Orders</button>
                     <button className="s2-account-menu-item" onClick={() => { setShopView('wishlist'); window.scrollTo({top:0,behavior:'smooth'}); }}>🤍 My Wishlist</button>
                     <button className="s2-account-menu-item s2-account-menu-logout" onClick={handleCustomerLogout}>Logout</button>
                   </div>
@@ -9560,45 +9827,68 @@ function ShopApp() {
               <button type="submit" className="s2-track-submit">Track Order</button>
             </form>
             {trackError && <p className="s2-track-error">{trackError}</p>}
-            {trackedOrders && trackedOrders.map(order => {
-              const stepIdx = STATUS_STEPS.indexOf(order.status);
-              const addr = formatAddress(order);
-              return (
-                <div key={order.id} className="s2-track-card">
-                  <div className="s2-track-card-hdr">
-                    <div>
-                      <div className="s2-track-order-no">{order.orderNo}</div>
-                      <div className="s2-track-date">{order.createdAt ? new Date(order.createdAt).toLocaleString('en-IN') : ''}</div>
-                    </div>
-                    <span className={`s2-status-badge s2-status-${order.status?.toLowerCase()}`}>
-                      {STATUS_ICONS[order.status]} {STATUS_LABELS[order.status] || order.status}
-                    </span>
-                  </div>
-                  {order.status !== 'CANCELLED' && (
-                    <div className="s2-track-steps">
-                      {STATUS_STEPS.map((s, i) => (
-                        <React.Fragment key={s}>
-                          <div className="s2-step">
-                            <div className={`s2-step-dot ${i <= stepIdx ? 's2-step-done' : ''}`}>{i < stepIdx ? '✓' : i === stepIdx ? '●' : ''}</div>
-                            <div className={`s2-step-lbl ${i <= stepIdx ? 's2-step-done' : ''}`}>{STATUS_LABELS[s]}</div>
-                          </div>
-                          {i < STATUS_STEPS.length - 1 && <div className={`s2-step-line ${i < stepIdx ? 's2-step-done' : ''}`} />}
-                        </React.Fragment>
-                      ))}
-                    </div>
-                  )}
-                  <div className="s2-track-items">
-                    {(order.items || []).map((item, idx) => (
-                      <div key={idx} className="s2-track-item"><span>{item.productName} × {item.quantity}</span><span>₹{Number(item.lineTotal).toFixed(2)}</span></div>
-                    ))}
-                    <div className="s2-track-total"><span>Total</span><strong>₹{Number(order.totalAmount).toFixed(2)}</strong></div>
-                  </div>
-                  {addr && <div className="s2-track-addr"><b>Delivery:</b> {addr}</div>}
-                </div>
-              );
-            })}
+            {trackedOrders && trackedOrders.map(order => renderOrderCard(order))}
           </div>
         </main>
+      )}
+
+      {shopView === 'orders' && (
+        <main className="s2-main">
+          <div className="s2-track-page">
+            <h2 className="s2-track-title">My Orders</h2>
+            {!customerToken ? (
+              <div className="s2-wl-empty">
+                <div className="s2-wl-empty-icon">📦</div>
+                <p>Sign in to see your orders.</p>
+                <button className="s2-wl-login-btn" onClick={() => setShowLoginModal(true)}>Sign In</button>
+              </div>
+            ) : (
+              <>
+                {cancelSuccess && <p className="s2-form-success">{cancelSuccess}</p>}
+                {myOrdersError && <p className="s2-track-error">{myOrdersError}</p>}
+                {myOrdersLoading && <p className="s2-track-sub">Loading your orders…</p>}
+                {!myOrdersLoading && myOrders && myOrders.length === 0 && (
+                  <p className="s2-track-sub">You haven't placed any orders yet.</p>
+                )}
+                {myOrders && myOrders.map(order => renderOrderCard(order, { showCancel: true }))}
+              </>
+            )}
+          </div>
+        </main>
+      )}
+
+      {/* ── Cancel Order confirmation modal ── */}
+      {cancelModalOrder && (
+        <div className="modal-overlay" onClick={() => !cancelSubmitting && setCancelModalOrder(null)}>
+          <div className="modal-box" style={{maxWidth:420}} onClick={e => e.stopPropagation()}>
+            <h3>Cancel Order {cancelModalOrder.orderNo}</h3>
+            <p style={{color:'#555',fontSize:14,margin:'10px 0 16px'}}>
+              Are you sure you want to cancel this order? This cannot be undone — if you paid online, a refund will be initiated automatically.
+            </p>
+            <label className="modal-label">Reason for cancellation</label>
+            <select value={cancelReason} onChange={e => setCancelReason(e.target.value)}
+              style={{width:'100%',padding:'9px 10px',border:'1.5px solid #e5e7eb',borderRadius:8,fontSize:13,background:'#fff',marginBottom:12}}>
+              <option value="">— Select reason —</option>
+              <option value="CHANGE_OF_MIND">Change of Mind</option>
+              <option value="ORDERED_BY_MISTAKE">Ordered by Mistake</option>
+              <option value="FOUND_BETTER_PRICE">Found a Better Price</option>
+              <option value="DELIVERY_DELAYED">Delivery Taking Too Long</option>
+              <option value="ITEM_NOT_NEEDED">Item No Longer Needed</option>
+              <option value="OTHER">Other</option>
+            </select>
+            <label className="modal-label">Remarks (optional)</label>
+            <textarea rows={2} style={{width:'100%',padding:'9px 10px',border:'1.5px solid #e5e7eb',borderRadius:8,fontSize:13,resize:'vertical',boxSizing:'border-box',marginBottom:12}}
+              placeholder="Anything else you'd like us to know…"
+              value={cancelRemarks} onChange={e => setCancelRemarks(e.target.value)} />
+            {cancelError && <p className="s2-form-error" style={{marginBottom:12}}>{cancelError}</p>}
+            <div className="modal-actions">
+              <button className="modal-cancel" disabled={cancelSubmitting} onClick={() => setCancelModalOrder(null)}>Back</button>
+              <button className="modal-danger" disabled={!cancelReason || cancelSubmitting} onClick={submitCancelOrder}>
+                {cancelSubmitting ? 'Cancelling…' : 'Yes, Cancel My Order'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {shopView === 'shop' && (<>

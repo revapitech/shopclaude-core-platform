@@ -128,6 +128,13 @@ public class PublicShopController {
         order.setOrderNo(generateOrderNo(tenantId));
         order.setCustomerName(customerName.trim());
         order.setCustomerPhone(customerPhone.trim());
+        // Opportunistic link when the customer happens to be logged in at checkout (not
+        // required — guest checkout is unaffected). Lets "My Orders" resolve this order by
+        // account rather than only by phone match.
+        Object customerIdRaw = body.get("customerId");
+        if (customerIdRaw instanceof String s && !s.isBlank()) {
+            try { order.setCustomerId(UUID.fromString(s)); } catch (IllegalArgumentException ignored) { }
+        }
         order.setHouseNo(houseNo);
         order.setStreet(street);
         order.setCity(city);

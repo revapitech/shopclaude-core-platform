@@ -150,10 +150,18 @@ public class Tenant {
     @Column(name = "bank_branch_name")
     private String bankBranchName;
 
+    // Store cancellation policy: whether customers may self-cancel an order that has already
+    // moved past PENDING into CONFIRMED. Nullable so existing tenants (NULL after this column
+    // is added) keep today's effectively-unrestricted behavior — callers must treat null as
+    // true (see ShopOrderCancellationService.isCancellable), not rely on a DB-level default.
+    @Column(name = "allow_confirmed_order_cancellation")
+    private Boolean allowConfirmedOrderCancellation;
+
     @PrePersist
     public void prePersist() {
         this.createdAt = LocalDateTime.now();
         if (this.plan == null) this.plan = "FREE";
         if (this.status == null) this.status = "ACTIVE";
+        if (this.allowConfirmedOrderCancellation == null) this.allowConfirmedOrderCancellation = true;
     }
 }
