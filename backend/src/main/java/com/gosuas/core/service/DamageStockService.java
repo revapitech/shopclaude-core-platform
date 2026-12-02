@@ -68,7 +68,7 @@ public class DamageStockService {
 
         DamageStock entry = DamageStock.builder()
                 .tenantId(tenantId)
-                .damageNo(generateDamageNo(tenantId))
+                .damageNo(generateDamageNo())
                 .productId(product.getId())
                 .productName(productName)
                 .sku(product.getSku())
@@ -118,9 +118,9 @@ public class DamageStockService {
 
     // ── Internal helpers ──────────────────────────────────────────────────────
 
-    private String generateDamageNo(UUID tenantId) {
+    private String generateDamageNo() {
         String prefix = "DMG-" + LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE) + "-";
-        int maxSeq = damageRepository.findAllByTenantIdAndDamageNoStartingWith(tenantId, prefix)
+        int maxSeq = damageRepository.findAllByDamageNoStartingWith(prefix)
                 .stream()
                 .mapToInt(d -> {
                     try { return Integer.parseInt(d.getDamageNo().substring(prefix.length())); }
