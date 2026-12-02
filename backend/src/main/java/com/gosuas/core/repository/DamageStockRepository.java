@@ -10,5 +10,9 @@ public interface DamageStockRepository extends JpaRepository<DamageStock, UUID> 
 
     List<DamageStock> findAllByTenantIdOrderByCreatedAtDesc(UUID tenantId);
 
-    List<DamageStock> findAllByTenantIdAndDamageNoStartingWith(UUID tenantId, String prefix);
+    // damageNo is globally unique (not scoped per tenant) in the schema, so the next sequence
+    // number must be chosen by looking at every tenant's entries for the day, not just this
+    // tenant's -- otherwise two tenants' first damage entry of the day both compute
+    // "DMG-<date>-0001" and the second one's insert fails with a unique-constraint violation.
+    List<DamageStock> findAllByDamageNoStartingWith(String prefix);
 }

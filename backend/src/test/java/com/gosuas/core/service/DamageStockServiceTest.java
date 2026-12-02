@@ -52,7 +52,7 @@ class DamageStockServiceTest {
     }
 
     private void stubNoDamageNoConflict() {
-        when(damageRepository.findAllByTenantIdAndDamageNoStartingWith(eq(tenantId), anyString()))
+        when(damageRepository.findAllByDamageNoStartingWith(anyString()))
                 .thenReturn(List.of());
     }
 
@@ -173,7 +173,7 @@ class DamageStockServiceTest {
         when(productRepository.decrementStock(any(), eq(tenantId), anyInt())).thenReturn(1);
 
         // First entry: no existing entries this day
-        when(damageRepository.findAllByTenantIdAndDamageNoStartingWith(eq(tenantId), anyString()))
+        when(damageRepository.findAllByDamageNoStartingWith(anyString()))
                 .thenReturn(List.of())
                 .thenReturn(List.of(DamageStock.builder().damageNo("DMG-"
                         + java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
@@ -185,6 +185,31 @@ class DamageStockServiceTest {
 
         assertThat(first.damageNo()).endsWith("-0001");
         assertThat(second.damageNo()).endsWith("-0002");
+    }
+
+    // ── Test 10: damage numbers don't collide across tenants ─────────────────
+    // damageNo is globally unique in the schema. If the next sequence number were computed
+    // from only the current tenant's entries, two different tenants' first damage entry of
+    // the day would both compute "...-0001" and the second insert would violate the unique
+    // constraint (the exact bug this test guards against).
+
+    @Test
+    void recordDamage_accountsForOtherTenantsEntriesWhenNumbering() {
+        Product product = makeProduct(50);
+        when(productRepository.findBySkuAndTenantId(anyString(), eq(tenantId)))
+                .thenReturn(Optional.of(product));
+        when(productRepository.decrementStock(any(), eq(tenantId), anyInt())).thenReturn(1);
+        when(damageRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        // A different tenant already recorded "-0001" today; this tenant has none yet.
+        when(damageRepository.findAllByDamageNoStartingWith(anyString()))
+                .thenReturn(List.of(DamageStock.builder().damageNo("DMG-"
+                        + java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                        + "-0001").tenantId(UUID.randomUUID()).build()));
+
+        DamageStockResponse result = service.recordDamage(new DamageStockRequest("TS-001", 1, "OTHER", null));
+
+        assertThat(result.damageNo()).endsWith("-0002");
     }
 
     // ── Test 10: listDamages returns tenant-scoped results ───────────────────
