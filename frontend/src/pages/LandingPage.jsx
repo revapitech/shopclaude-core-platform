@@ -239,25 +239,25 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
               <label className="sc-form-label">Store URL type</label>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button type="button" onClick={() => setDomainType('subdomain')} style={{
-                  flex: 1, padding: '10px 8px', border: `2px solid ${domainType === 'subdomain' ? 'var(--sc-purple)' : 'var(--sc-border)'}`,
+                  flex: 1, minWidth: 0, padding: '10px 8px', border: `2px solid ${domainType === 'subdomain' ? 'var(--sc-purple)' : 'var(--sc-border)'}`,
                   borderRadius: 8, background: domainType === 'subdomain' ? 'var(--sc-purple-light)' : '#fff',
                   cursor: 'pointer', textAlign: 'left'
                 }}>
                   <div style={{ fontWeight: 700, color: domainType === 'subdomain' ? 'var(--sc-purple)' : '#111', fontSize: 12, marginBottom: 2 }}>
                     🏬 Our subdomain
                   </div>
-                  <div style={{ fontSize: 11, color: '#6B7280' }}>{subdomain || 'yourshop'}.theshopclaude.com</div>
+                  <div style={{ fontSize: 11, color: '#6B7280', overflowWrap: 'anywhere' }}>{subdomain || 'yourshop'}.theshopclaude.com</div>
                   <div style={{ fontSize: 10, color: 'var(--sc-orange)', fontWeight: 600, marginTop: 2 }}>Recommended</div>
                 </button>
                 <button type="button" onClick={() => setDomainType('custom')} style={{
-                  flex: 1, padding: '10px 8px', border: `2px solid ${domainType === 'custom' ? 'var(--sc-purple)' : 'var(--sc-border)'}`,
+                  flex: 1, minWidth: 0, padding: '10px 8px', border: `2px solid ${domainType === 'custom' ? 'var(--sc-purple)' : 'var(--sc-border)'}`,
                   borderRadius: 8, background: domainType === 'custom' ? 'var(--sc-purple-light)' : '#fff',
                   cursor: 'pointer', textAlign: 'left'
                 }}>
                   <div style={{ fontWeight: 700, color: domainType === 'custom' ? 'var(--sc-purple)' : '#111', fontSize: 12, marginBottom: 2 }}>
                     🌐 My own domain
                   </div>
-                  <div style={{ fontSize: 11, color: '#6B7280' }}>e.g. www.yourstore.com</div>
+                  <div style={{ fontSize: 11, color: '#6B7280', overflowWrap: 'anywhere' }}>e.g. www.yourstore.com</div>
                   <div style={{ fontSize: 10, color: '#9CA3AF', marginTop: 2 }}>DNS setup required</div>
                 </button>
               </div>

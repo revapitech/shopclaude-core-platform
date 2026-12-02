@@ -108,7 +108,7 @@ body { font-family: Arial, sans-serif; background: var(--admin-bg); margin: 0; m
 .sidebar-logout:hover { background: rgba(220,38,38,0.2); color: #FCA5A5; border-color: rgba(220,38,38,0.35); }
 
 /* ── Main area ── */
-.main-area { margin-left: 220px; flex: 1; display: flex; flex-direction: column; min-height: 100vh; background: var(--admin-bg); }
+.main-area { margin-left: 220px; flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 100vh; background: var(--admin-bg); }
 
 /* Top header bar */
 .top-header {
@@ -1445,7 +1445,7 @@ img { width: 140px; height: 44px; object-fit: contain; }
 /* Charts row */
 .rpt-charts-row { display:grid; grid-template-columns:1fr auto; gap:16px; align-items:start; margin-bottom:0; }
 @media(max-width:900px) { .rpt-charts-row { grid-template-columns:1fr; } }
-.rpt-chart-card { background:var(--card-bg); border-radius:14px; padding:18px 20px; box-shadow:var(--shadow); border:1px solid var(--border); }
+.rpt-chart-card { background:var(--card-bg); border-radius:14px; padding:18px 20px; box-shadow:var(--shadow); border:1px solid var(--border); min-width:0; }
 .rpt-chart-title { font-size:14px; font-weight:700; color:var(--text); margin-bottom:14px; }
 
 /* Stacked bar chart */
@@ -1504,7 +1504,7 @@ img { width: 140px; height: 44px; object-fit: contain; }
 /* ── Tablet: 900px ── */
 @media (max-width: 900px) {
   .rpt-charts-row { grid-template-columns: 1fr; }
-  .rpt-pay-card { min-width: unset; width: 100%; }
+  .rpt-pay-card { min-width: 0; width: 100%; }
 }
 
 /* ── Mobile: 768px ── */
@@ -1513,8 +1513,13 @@ img { width: 140px; height: 44px; object-fit: contain; }
   /* Hamburger visible */
   .hamburger-btn { display: flex; align-items: center; justify-content: center; }
 
-  /* ── Sidebar off-canvas ── */
+  /* ── Sidebar off-canvas ──
+     Starts below the sticky top header (not at the very top) so the open
+     drawer never covers the header — the hamburger button inside it stays
+     reachable to close the drawer, and the sidebar's own brand/logo row
+     isn't hidden underneath the header bar. */
   .sidebar {
+    top: 56px; height: calc(100vh - 56px);
     transform: translateX(-100%);
     transition: transform 0.26s ease;
     z-index: 1001;
@@ -1525,9 +1530,9 @@ img { width: 140px; height: 44px; object-fit: contain; }
     box-shadow: 4px 0 24px rgba(0,0,0,0.25);
   }
 
-  /* Dark overlay when sidebar is open */
+  /* Dark overlay when sidebar is open — starts below the header too */
   .sidebar-overlay {
-    position: fixed; inset: 0;
+    position: fixed; top: 56px; left: 0; right: 0; bottom: 0;
     background: rgba(0,0,0,0.5); z-index: 1000;
   }
 
