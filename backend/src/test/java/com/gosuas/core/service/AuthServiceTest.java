@@ -2,6 +2,7 @@ package com.gosuas.core.service;
 
 import com.gosuas.core.dto.LoginRequest;
 import com.gosuas.core.dto.LoginResponse;
+import com.gosuas.core.dto.SignupRequest;
 import com.gosuas.core.entity.Tenant;
 import com.gosuas.core.entity.User;
 import com.gosuas.core.repository.TenantRepository;
@@ -230,5 +231,184 @@ class AuthServiceTest {
 
         // verify JWT is generated with the DB-verified tenantId UUID, not just the subdomain string
         verify(jwtUtil).generate(userId, tenantId, "OWNER", "testshop");
+    }
+
+    // ── Signup field validation ────────────────────────────────────────────────
+
+    /** Builds a request that passes every validation rule; a single field can be overridden per test. */
+    private SignupRequest validSignup(String ownerName, String ownerEmail, String phoneNumber, String password) {
+        return new SignupRequest(
+                "New Shop", "newshop", ownerName, ownerEmail, phoneNumber, password,
+                "FREE", "MONTHLY", null, null, null, null, null);
+    }
+
+    private void stubNoDuplicates() {
+        when(tenantRepository.existsBySubdomain("newshop")).thenReturn(false);
+        when(userRepository.existsByEmail(anyString())).thenReturn(false);
+        when(tenantRepository.existsByPhoneNumber(anyString())).thenReturn(false);
+        when(passwordEncoder.encode(anyString())).thenReturn("hashed");
+        when(jwtUtil.generate(any(), any(), anyString(), anyString())).thenReturn("tok.en");
+    }
+
+    @Test
+    void signup_validInputs_createsAccount() {
+        stubNoDuplicates();
+
+        LoginResponse resp = authService.signup(validSignup("Jane Doe", "jane@example.com", "9876543210", "Str0ng!Pass"));
+
+        assertThat(resp.token()).isEqualTo("tok.en");
+        verify(tenantRepository).save(any(Tenant.class));
+        verify(userRepository).save(any(User.class));
+    }
+
+    @Test
+    void signup_nameWithSpaces_accepted() {
+        stubNoDuplicates();
+        assertThatCode(() -> authService.signup(validSignup("Anne Marie", "anne@example.com", "", "Str0ng!Pass")))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void signup_nameNumbersOnly_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("12345", "jane@example.com", "", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("valid name");
+    }
+
+    @Test
+    void signup_nameSpecialCharsOnly_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("####", "jane@example.com", "", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("valid name");
+    }
+
+    @Test
+    void signup_nameTooShort_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("A", "jane@example.com", "", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("valid name");
+    }
+
+    @Test
+    void signup_nameBlank_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("   ", "jane@example.com", "", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("valid name");
+    }
+
+    @Test
+    void signup_invalidEmail_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "not-an-email", "", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("valid email");
+    }
+
+    @Test
+    void signup_emailWithSurroundingSpaces_trimmedAndAccepted() {
+        stubNoDuplicates();
+        LoginResponse resp = authService.signup(validSignup("Jane Doe", "  jane@example.com  ", "", "Str0ng!Pass"));
+        assertThat(resp.token()).isEqualTo("tok.en");
+        verify(userRepository).save(argThat(u -> u.getEmail().equals("jane@example.com")));
+    }
+
+    @Test
+    void signup_phoneOptional_blankAccepted() {
+        stubNoDuplicates();
+        assertThatCode(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "", "Str0ng!Pass")))
+                .doesNotThrowAnyException();
+        verify(tenantRepository, never()).existsByPhoneNumber(anyString());
+    }
+
+    @Test
+    void signup_phoneWithLetters_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "98765abcde", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("10-digit mobile number");
+    }
+
+    @Test
+    void signup_phoneTooLong_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "987654321099", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("10-digit mobile number");
+    }
+
+    @Test
+    void signup_phoneWrongStartDigit_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "5876543210", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("10-digit mobile number");
+    }
+
+    @Test
+    void signup_phoneValid_accepted() {
+        stubNoDuplicates();
+        assertThatCode(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "9876543210", "Str0ng!Pass")))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void signup_passwordTooShort_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "", "Sh0rt!")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Password must be at least 8 characters");
+    }
+
+    @Test
+    void signup_passwordMissingUppercase_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "", "str0ng!pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Password must be at least 8 characters");
+    }
+
+    @Test
+    void signup_passwordMissingLowercase_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "", "STR0NG!PASS")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Password must be at least 8 characters");
+    }
+
+    @Test
+    void signup_passwordMissingDigit_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "", "Strong!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Password must be at least 8 characters");
+    }
+
+    @Test
+    void signup_passwordMissingSpecialChar_throws() {
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "", "Str0ngPass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Password must be at least 8 characters");
+    }
+
+    @Test
+    void signup_duplicateEmail_throws() {
+        when(tenantRepository.existsBySubdomain("newshop")).thenReturn(false);
+        when(userRepository.existsByEmail("jane@example.com")).thenReturn(true);
+
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("email already exists");
+    }
+
+    @Test
+    void signup_duplicatePhone_throws() {
+        when(tenantRepository.existsBySubdomain("newshop")).thenReturn(false);
+        when(userRepository.existsByEmail(anyString())).thenReturn(false);
+        when(tenantRepository.existsByPhoneNumber("9876543210")).thenReturn(true);
+
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "9876543210", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("phone number already exists");
+    }
+
+    @Test
+    void signup_duplicateSubdomain_throws() {
+        when(tenantRepository.existsBySubdomain("newshop")).thenReturn(true);
+
+        assertThatThrownBy(() -> authService.signup(validSignup("Jane Doe", "jane@example.com", "", "Str0ng!Pass")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("already taken");
     }
 }

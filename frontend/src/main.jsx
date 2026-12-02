@@ -12,6 +12,11 @@ const BACKEND = import.meta.env.VITE_BACKEND_URL ?? API.replace(/\/api$/, '');
 
 import { getSubdomain, isLoopbackHost } from './utils/getSubdomain.js';
 import { planExpiredRedirect } from './utils/subscriptionGuard.js';
+import { getToken, setToken, clearToken } from './utils/session.js';
+import {
+  cartesian, comboKey, combinationCount, generateCombinations,
+  suggestSku, validateVariantGroups, isDuplicateValue, MAX_VARIANT_COMBINATIONS,
+} from './utils/variantCombinations.js';
 
 function maxPhotosForPlan(plan) {
   return plan === 'PRO' ? 6 : 2; // STARTER (₹999) → 2, PRO (₹1,699) → 6, FREE defaults to 2
@@ -57,7 +62,7 @@ function autoGrowTextarea(el, maxPx = 240) {
 
 // Attach JWT to every axios request
 axios.interceptors.request.use(config => {
-  const token = localStorage.getItem('gosuas_token');
+  const token = getToken();
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
@@ -78,8 +83,8 @@ axios.interceptors.response.use(
       const isAuthEndpoint = (err.config?.url || '').includes('/auth/');
       const hadAuthHeader  = !!err.config?.headers?.['Authorization'];
       if (!isFileUpload && !isAuthEndpoint && hadAuthHeader) {
-        const token = localStorage.getItem('gosuas_token');
-        if (token) { localStorage.removeItem('gosuas_token'); window.location.reload(); }
+        const token = getToken();
+        if (token) { clearToken(); window.location.reload(); }
       }
     }
     // 402 PLAN_EXPIRED — keep the session alive, redirect to plan renewal page.
@@ -124,33 +129,11 @@ const PRESET_ATTRS = {
   genre:   { match: /genre/i,   options: ['Fiction','Non-Fiction','Mystery','Sci-Fi','Romance','Biography','Self-Help','History','Children','Comics'] },
 };
 
-function cartesian(arrays) {
-  return arrays.reduce((acc, arr) => acc.flatMap(x => arr.map(y => [...x, y])), [[]]);
-}
-
 function variantLabel(p) {
   if (p.variantAttrs) {
     try { return Object.values(JSON.parse(p.variantAttrs)).filter(Boolean).join(' · '); } catch {}
   }
   return [p.color, p.size].filter(Boolean).join(' · ');
-}
-
-// Turns ad-hoc {name, value} variant rows into the payload shape the backend expects.
-// Colour/Size rows also populate the dedicated columns (barcode labels, sorting, etc.)
-// while every row — including custom variant types — goes into variantAttrs for display.
-function variantsToPayload(variants) {
-  const attrsObj = {};
-  let color = null, size = null;
-  (variants || []).forEach(v => {
-    const name = (v.name || '').trim();
-    const value = (v.value || '').trim();
-    if (!name || !value) return;
-    attrsObj[name] = value;
-    const lname = name.toLowerCase();
-    if (lname === 'colour' || lname === 'color') color = value;
-    if (lname === 'size') size = value;
-  });
-  return { color, size, variantAttrs: Object.keys(attrsObj).length ? JSON.stringify(attrsObj) : null };
 }
 
 // A colour variant's own photo is IN ADDITION to the shared/general product photos, not a
@@ -242,79 +225,314 @@ const LABEL_CONFIG = {
   },
 };
 
-function ChipGroup({ label, options, selected, onToggle, onSelectAll, onClear }) {
+function ChipGroup({ label, options, selected, onToggle, onSelectAll, onClear, isColor, duplicateError }) {
   const [customVal, setCustomVal] = useState('');
   const addCustom = () => {
     const v = customVal.trim();
-    if (v) { onToggle(v); setCustomVal(''); }
+    if (!v) return;
+    if (isDuplicateValue(selected, v)) { setCustomVal(''); return; } // never silently drop — just no-op on dup
+    onToggle(v);
+    setCustomVal('');
   };
   const customSelected = selected.filter(s => !options.includes(s));
   return (
     <div className="chip-section">
       <div className="chip-header">
         <span className="chip-label">{label}</span>
-        <button type="button" className="chip-action" onClick={onSelectAll}>All</button>
-        <button type="button" className="chip-action chip-clear" onClick={onClear}>Clear</button>
+        {onSelectAll && <button type="button" className="chip-action" onClick={onSelectAll}>All</button>}
+        {onClear && <button type="button" className="chip-action chip-clear" onClick={onClear}>Clear</button>}
       </div>
       <div className="chip-group">
         {options.map(o => (
           <button key={o} type="button"
             className={`chip ${selected.includes(o) ? 'chip-on' : ''}`}
-            onClick={() => onToggle(o)}>{o}</button>
+            onClick={() => onToggle(o)}>
+            {isColor && COLOR_CSS[o] && <span className="csf-swatch" style={{background: COLOR_CSS[o]}} />}
+            {o}
+          </button>
         ))}
         {customSelected.map(o => (
           <button key={o} type="button" className="chip chip-on chip-custom"
-            onClick={() => onToggle(o)}>{o} ×</button>
+            onClick={() => onToggle(o)}>
+            {isColor && COLOR_CSS[o] && <span className="csf-swatch" style={{background: COLOR_CSS[o]}} />}
+            {o} ×
+          </button>
         ))}
       </div>
       <div className="chip-custom-row">
-        <input className="chip-custom-inp" placeholder={`Add custom ${label.toLowerCase()}…`}
+        <input className="chip-custom-inp" placeholder={`Add custom ${label.toLowerCase()}… (Enter to add)`}
           value={customVal} onChange={e => setCustomVal(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addCustom(); } }} />
         <button type="button" className="chip-custom-add" onClick={addCustom}>+ Add</button>
       </div>
+      {duplicateError && <div className="variant-error-text">{duplicateError}</div>}
     </div>
   );
 }
 
-/* Single-value color or size picker with presets + custom input */
-function ColorSizeInput({ label, presets, value, onChange, isColor }) {
-  const [customVal, setCustomVal] = useState('');
-  const addCustom = () => {
-    const v = customVal.trim();
-    if (v) { onChange(v); setCustomVal(''); }
+/**
+ * Universal product-variant builder, shared by Add Product and Edit Product.
+ * Works for any business type — nothing here is specific to a particular attribute name.
+ *
+ *   groups:       [{ name, values: [...], suggestions: [...] }]
+ *   combinations: [{ key, attrs, sku, purchasePrice, sellingPrice, mrp, stockQty,
+ *                     active, trackStock, enabled, imageSlot, existing }]
+ *     `existing` (Edit mode only) is the matched sibling Product row for this combination,
+ *     or null when it's a brand-new combination that doesn't exist yet.
+ *   quickAdds:    [{ label, name, suggestions }] — buttons that add a pre-named group
+ *                 (always offers "Colour"; also one per tenant-defined category attribute).
+ *   basePricing:  { purchasePrice, sellingPrice, mrp, stockQty, active } defaults for new rows.
+ */
+function VariantGroupsBuilder({ groups, setGroups, combinations, setCombinations, baseSku, basePricing, quickAdds }) {
+  const groupErrors = validateVariantGroups(groups);
+  const total = combinationCount(groups);
+  const exceeded = total > MAX_VARIANT_COMBINATIONS;
+  // Colour-only is a special, simplified case: just chips + an optional photo per colour.
+  // No separate SKU/Purchase/Selling/MRP/Stock editing per colour — those stay shared from
+  // the main form, exactly like the original (pre-matrix) Colour variant workflow. The moment
+  // a second dimension (Size, Material, …) is added, it becomes a real multi-attribute matrix
+  // and needs the full combination table below (distinct stock per combination is required then).
+  const isColourOnly = groups.length === 1 && /^colou?rs?$/i.test(groups[0].name.trim());
+
+  const updateGroupName = (idx, name) => setGroups(gs => gs.map((g, i) => i === idx ? { ...g, name } : g));
+  const toggleGroupValue = (idx, val) => setGroups(gs => gs.map((g, i) => {
+    if (i !== idx) return g;
+    const on = g.values.includes(val);
+    return { ...g, values: on ? g.values.filter(v => v !== val) : [...g.values, val] };
+  }));
+  const clearGroupValues = (idx) => setGroups(gs => gs.map((g, i) => i === idx ? { ...g, values: [] } : g));
+  const selectAllGroupValues = (idx) => setGroups(gs => gs.map((g, i) =>
+    i === idx ? { ...g, values: [...new Set([...g.values, ...(g.suggestions || [])])] } : g));
+  const removeGroup = (idx) => setGroups(gs => gs.filter((_, i) => i !== idx));
+  const addGroup = (name = '', suggestions = []) => {
+    if (name && groups.some(g => g.name.trim().toLowerCase() === name.trim().toLowerCase())) return;
+    setGroups(gs => [...gs, { name, values: [], suggestions }]);
   };
+
+  // Colour-only: combinations are kept in sync automatically (no explicit Generate step) —
+  // picking/removing a colour immediately reflects in what will be submitted. Price/purchase/
+  // MRP/stock are left blank so the save logic (already in createProduct/performEditSave)
+  // inherits them uniformly from the main form fields, same as every other field here.
+  useEffect(() => {
+    if (!isColourOnly) return;
+    const result = generateCombinations(groups);
+    if (result.exceeded) return;
+    const byKey = Object.fromEntries((combinations || []).map(c => [c.key, c]));
+    setCombinations(result.combinations.map(c => {
+      const prev = byKey[c.key];
+      if (prev) return { ...prev, attrs: c.attrs };
+      return {
+        key: c.key, attrs: c.attrs, sku: suggestSku(baseSku, c.attrs),
+        purchasePrice: '', sellingPrice: '', mrp: '', stockQty: '',
+        active: basePricing.active !== false, trackStock: true, enabled: true,
+        imageSlot: null, existing: null,
+      };
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isColourOnly, JSON.stringify(groups.map(g => g.values))]);
+
+  const generate = () => {
+    const result = generateCombinations(groups);
+    if (result.exceeded) return;
+    // Merge by key so edits already made to a generated row (price/SKU/stock/image) survive
+    // regenerating after adding one more value — only genuinely new combinations start blank.
+    const byKey = Object.fromEntries((combinations || []).map(c => [c.key, c]));
+    setCombinations(result.combinations.map(c => {
+      const prev = byKey[c.key];
+      if (prev) return { ...prev, attrs: c.attrs };
+      return {
+        key: c.key, attrs: c.attrs,
+        sku: suggestSku(baseSku, c.attrs),
+        purchasePrice: basePricing.purchasePrice ?? '',
+        sellingPrice: basePricing.sellingPrice ?? '',
+        mrp: basePricing.mrp ?? '',
+        stockQty: basePricing.stockQty ?? '',
+        active: basePricing.active !== false,
+        trackStock: true, enabled: true, imageSlot: null, existing: null,
+      };
+    }));
+  };
+
+  const updateCombo = (key, patch) => setCombinations(cs => cs.map(c => c.key === key ? { ...c, ...patch } : c));
+  const applyToAll = (field) => {
+    if (!combinations.length) return;
+    const value = combinations[0][field];
+    setCombinations(cs => cs.map(c => ({ ...c, [field]: value })));
+  };
+
+  const addRemoveRow = (
+    <div className="variant-add-row">
+      {quickAdds.filter(q => !groups.some(g => g.name.trim().toLowerCase() === q.name.toLowerCase())).map(q => (
+        <button key={q.label} type="button" className="chip-action" onClick={() => addGroup(q.name, q.suggestions)}>+ {q.label}</button>
+      ))}
+      <button type="button" className="chip-action" onClick={() => addGroup('', [])}>+ Custom Variant</button>
+    </div>
+  );
+
+  if (isColourOnly) {
+    const colourGroup = groups[0];
+    return (
+      <div className="variants-section">
+        <div className="modal-label">Variants <span style={{ fontWeight: 400, color: '#9ca3af', textTransform: 'none', letterSpacing: 0 }}>(optional — Colour, Size, or add your own)</span></div>
+        <div className="variant-block">
+          <div className="variant-block-head">
+            <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>Colour</span>
+            <button type="button" className="variant-remove-btn" title="Remove colour variant" onClick={() => removeGroup(0)}>✕</button>
+          </div>
+          <ChipGroup label="Colour" options={colourGroup.suggestions?.length ? colourGroup.suggestions : COLOR_PRESETS} selected={colourGroup.values}
+            isColor
+            onToggle={val => toggleGroupValue(0, val)}
+            onSelectAll={() => selectAllGroupValues(0)}
+            onClear={colourGroup.values.length ? () => clearGroupValues(0) : null} />
+          {colourGroup.values.length > 0 && (
+            <div className="colour-photo-row">
+              <div className="modal-label" style={{ marginTop: 8 }}>Photo per colour <span style={{ fontWeight: 400, color: '#9ca3af', textTransform: 'none', letterSpacing: 0 }}>(optional — falls back to the Product Images above if skipped)</span></div>
+              <div className="colour-photo-tiles">
+                {colourGroup.values.map(c => {
+                  const key = comboKey({ Colour: c });
+                  const combo = combinations.find(x => x.key === key);
+                  return (
+                    <label key={c} className="colour-photo-tile">
+                      {combo?.imageSlot?.preview ? (
+                        <img src={combo.imageSlot.preview} alt={c} />
+                      ) : (
+                        <span className="colour-photo-plus">＋</span>
+                      )}
+                      <input type="file" accept="image/*" style={{ display: 'none' }}
+                        onChange={e => { const f = e.target.files?.[0]; if (f) updateCombo(key, { imageSlot: { file: f, preview: URL.createObjectURL(f) } }); }} />
+                      <span className="colour-photo-label">
+                        {COLOR_CSS[c] && <span className="csf-swatch" style={{ background: COLOR_CSS[c] }} />}
+                        {c}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+        {addRemoveRow}
+      </div>
+    );
+  }
+
   return (
-    <div className="csf-wrap">
-      <div className="csf-label">{label}</div>
-      <div className="csf-chips">
-        <button type="button" className={`csf-chip ${!value ? 'csf-chip-on' : ''}`}
-          onClick={() => onChange('')}>None</button>
-        {presets.map(p => (
-          <button key={p} type="button"
-            className={`csf-chip ${value === p ? 'csf-chip-on' : ''}`}
-            onClick={() => onChange(value === p ? '' : p)}>
-            {isColor && COLOR_CSS[p] && (
-              <span className="csf-swatch" style={{background: COLOR_CSS[p]}} />
-            )}
-            {p}
-          </button>
-        ))}
-        {value && !presets.includes(value) && (
-          <button type="button" className="csf-chip csf-chip-on csf-chip-custom"
-            onClick={() => onChange('')}>
-            {isColor && <span className="csf-swatch" style={{background: COLOR_CSS[value] || '#ccc'}} />}
-            {value} ×
-          </button>
-        )}
+    <div className="variants-section">
+      <div className="modal-label">
+        Variants <span style={{ fontWeight: 400, color: '#9ca3af', textTransform: 'none', letterSpacing: 0 }}>
+          (optional — any attribute: Colour, Size, Material, Pages, Weight, Storage…)
+        </span>
       </div>
-      <div className="csf-custom-row">
-        <input className="csf-custom-inp"
-          placeholder={`Or type custom ${label.toLowerCase()}…`}
-          value={customVal} onChange={e => setCustomVal(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addCustom(); } }} />
-        <button type="button" className="csf-custom-add" onClick={addCustom}>+ Add</button>
-      </div>
+
+      {groups.map((g, idx) => (
+        <div key={idx} className="variant-block">
+          <div className="variant-block-head">
+            <input className="variant-name-inp" placeholder="Variant name e.g. Pages, Material, Weight"
+              value={g.name} onChange={e => updateGroupName(idx, e.target.value)} />
+            <button type="button" className="variant-remove-btn" title="Delete this variant group"
+              onClick={() => removeGroup(idx)}>✕</button>
+          </div>
+          <ChipGroup label={g.name || 'Values'} options={g.suggestions || []} selected={g.values}
+            isColor={/colou?r/i.test(g.name || '')}
+            onToggle={val => toggleGroupValue(idx, val)}
+            onSelectAll={(g.suggestions || []).length ? () => selectAllGroupValues(idx) : null}
+            onClear={g.values.length ? () => clearGroupValues(idx) : null} />
+        </div>
+      ))}
+
+      {addRemoveRow}
+
+      {groupErrors.map((e, i) => <div key={i} className="variant-error-text">{e}</div>)}
+
+      {total > 0 && !exceeded && (
+        <p className="combo-info">
+          Will create <strong>{total}</strong> product{total > 1 ? 's' : ''}
+          <button type="button" className="chip-action" disabled={groupErrors.length > 0} onClick={generate}>
+            {combinations.length ? 'Regenerate' : 'Generate'} Variants
+          </button>
+        </p>
+      )}
+      {exceeded && (
+        <div className="variant-error-text">
+          Too many combinations ({total}). Please keep it to {MAX_VARIANT_COMBINATIONS} or fewer —
+          remove some values, or split this into separate products.
+        </div>
+      )}
+
+      {combinations.length > 0 && (
+        <div className="combo-table">
+          <div className="combo-table-head">
+            <span>Variant</span><span>SKU</span><span>Purchase ₹</span><span>Selling ₹</span>
+            <span>MRP ₹</span><span>Stock</span><span>Active</span><span>Track Stock</span><span>Image</span><span></span>
+          </div>
+          {combinations.map(c => (
+            <div key={c.key} className={`combo-row${c.enabled ? '' : ' combo-row-disabled'}`}>
+              <div className="combo-field">
+                <span className="combo-field-label">Variant</span>
+                <span className="combo-row-label">
+                  {Object.values(c.attrs).join(' · ')}
+                  {c.existing && <span className="combo-row-existing-badge">Existing</span>}
+                </span>
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">SKU</span>
+                <input type="text" value={c.sku} onChange={e => updateCombo(c.key, { sku: e.target.value })} />
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">Purchase ₹</span>
+                <input type="number" min="0" value={c.purchasePrice} onChange={e => updateCombo(c.key, { purchasePrice: e.target.value })} />
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">Selling ₹</span>
+                <input type="number" min="0" value={c.sellingPrice} onChange={e => updateCombo(c.key, { sellingPrice: e.target.value })} />
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">MRP ₹</span>
+                <input type="number" min="0" value={c.mrp} onChange={e => updateCombo(c.key, { mrp: e.target.value })} />
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">Stock</span>
+                <input type="number" min="0" value={c.stockQty} onChange={e => updateCombo(c.key, { stockQty: e.target.value })} />
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">Active</span>
+                <input type="checkbox" checked={c.active} onChange={e => updateCombo(c.key, { active: e.target.checked })} />
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">Track Stock</span>
+                <input type="checkbox" checked={c.trackStock} onChange={e => updateCombo(c.key, { trackStock: e.target.checked })} />
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">Image</span>
+                {c.imageSlot?.preview ? (
+                  <div className="variant-img-preview" style={{ width: 36, height: 36 }}>
+                    <img src={c.imageSlot.preview} alt="" style={{ width: 36, height: 36 }} />
+                    <button type="button" className="variant-img-remove" onClick={() => updateCombo(c.key, { imageSlot: null })}>✕</button>
+                  </div>
+                ) : (
+                  <label className="variant-img-upload" style={{ width: 36, height: 36, fontSize: 16 }}>＋
+                    <input type="file" accept="image/*" style={{ display: 'none' }}
+                      onChange={e => { const f = e.target.files?.[0]; if (f) updateCombo(c.key, { imageSlot: { file: f, preview: URL.createObjectURL(f) } }); }} />
+                  </label>
+                )}
+              </div>
+              <div className="combo-field">
+                <span className="combo-field-label">{c.enabled ? 'Disable' : 'Enable'}</span>
+                <button type="button" className="variant-remove-btn"
+                  title={c.enabled ? 'Exclude this combination from being saved' : 'Include this combination'}
+                  onClick={() => updateCombo(c.key, { enabled: !c.enabled })}>{c.enabled ? '✕' : '↺'}</button>
+              </div>
+            </div>
+          ))}
+          <div className="combo-table-bulk">
+            <span>Apply first row's value to all:</span>
+            <button type="button" className="chip-action" onClick={() => applyToAll('purchasePrice')}>Purchase price</button>
+            <button type="button" className="chip-action" onClick={() => applyToAll('sellingPrice')}>Selling price</button>
+            <button type="button" className="chip-action" onClick={() => applyToAll('mrp')}>MRP</button>
+            <button type="button" className="chip-action" onClick={() => applyToAll('stockQty')}>Stock</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1482,7 +1700,7 @@ function PdfStorePage({ tenantInfo }) {
   const [uploadFile, setUploadFile] = useState(null);
   const [uploadErr, setUploadErr] = useState('');
   const [showUpload, setShowUpload] = useState(false);
-  const headers = { Authorization: `Bearer ${localStorage.getItem('gosuas_token')}` };
+  const headers = { Authorization: `Bearer ${getToken()}` };
   const EMOJIS = ['📄','📚','📝','🎓','📖','📊','🧪','🖊️','📐','💡'];
 
   const load = async () => {
@@ -1732,12 +1950,12 @@ function App() {
   // changes will NOT appear on the production storefront.
   const isLocalDev = isLoopbackHost(window.location.hostname) && getSubdomain() !== 'gosuas';
 
-  const [isLoggedIn, setIsLoggedIn] = useState(() => !!localStorage.getItem('gosuas_token'));
+  const [isLoggedIn, setIsLoggedIn] = useState(() => !!getToken());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('sc_sidebar') === '1');
   const toggleSidebarCollapse = () => setSidebarCollapsed(v => { const n = !v; localStorage.setItem('sc_sidebar', n ? '1' : '0'); return n; });
   const [products, setProducts] = useState([]);
-  const EMPTY_FORM = { productType: 'OTHER', name: '', category: '', subcategory: '', sku: '', purchasePrice: '', sellingPrice: '', mrp: '', depositAmount: '', rentAmount: '', stockQty: '', selectedAttrs: {}, variants: [], colours: [], colorPhotos: {}, colourStocks: {}, showColourPicker: false, showToWebsite: true, festiveOffer: false, rentalAvailable: false, trackStock: true, description: '', hsnCode: '', gstRate: '' };
+  const EMPTY_FORM = { productType: 'OTHER', name: '', category: '', subcategory: '', sku: '', purchasePrice: '', sellingPrice: '', mrp: '', depositAmount: '', rentAmount: '', stockQty: '', variantGroups: [], combinations: [], showToWebsite: true, festiveOffer: false, rentalAvailable: false, trackStock: true, description: '', hsnCode: '', gstRate: '' };
   const [form, setForm] = useState(EMPTY_FORM);
   const makeEmptyImageSlots = (n) => Array.from({length:n}, () => ({file:null,preview:null}));
   const [imageSlots, setImageSlots] = useState(makeEmptyImageSlots(2));
@@ -2436,7 +2654,7 @@ function App() {
   };
 
   const handleLogin = (token) => {
-    localStorage.setItem('gosuas_token', token);
+    setToken(token);
     // Strip any stale URL hash left from the session-expiry redirect, then
     // update React state directly — avoids an unreliable same-path reload.
     if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
@@ -2445,7 +2663,7 @@ function App() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('gosuas_token');
+    clearToken();
     window.location.reload();
   };
 
@@ -2455,56 +2673,34 @@ function App() {
 
   const selectedCat = tenantCategories.find(c => c.name === form.category);
   const catAttrs = selectedCat?.attributes || [];
+  // Quick-add buttons for the variant builder: Colour is always offered; any attribute the
+  // tenant already defined for this category is offered too, as a suggestion source — never
+  // a requirement (a brand-new attribute name can always be typed from scratch instead).
+  const quickAddsForForm = [
+    { label: 'Colour', name: 'Colour', suggestions: COLOR_PRESETS },
+    ...(catAttrs.some(a => a.name.toLowerCase() === 'size') ? [] : [{ label: 'Size', name: 'Size', suggestions: SIZE_PRESETS }]),
+    ...catAttrs.map(a => ({ label: a.name, name: a.name, suggestions: a.options })),
+  ];
 
-  const toggleAttr = (attrName, val) => {
-    setForm(prev => {
-      const cur = prev.selectedAttrs[attrName] || [];
-      return { ...prev, selectedAttrs: { ...prev.selectedAttrs, [attrName]: cur.includes(val) ? cur.filter(x => x !== val) : [...cur, val] } };
-    });
-  };
+  const setFormGroups = (updater) => setForm(f => ({ ...f, variantGroups: typeof updater === 'function' ? updater(f.variantGroups) : updater }));
+  const setFormCombinations = (updater) => setForm(f => ({ ...f, combinations: typeof updater === 'function' ? updater(f.combinations) : updater }));
 
-  // Ad-hoc Colour variant — multi-select, one product generated per colour, each with its own photo.
-  const toggleColour = (val) => {
-    setForm(prev => {
-      const on = prev.colours.includes(val);
-      const colours = on ? prev.colours.filter(c => c !== val) : [...prev.colours, val];
-      const colorPhotos = {...prev.colorPhotos};
-      const colourStocks = {...prev.colourStocks};
-      if (on) { delete colorPhotos[val]; delete colourStocks[val]; }
-      return {...prev, colours, colorPhotos, colourStocks};
-    });
-  };
-  const setColourPhoto = (colour, file) => setForm(f => ({...f, colorPhotos: {...f.colorPhotos, [colour]: {file, preview: URL.createObjectURL(file)}}}));
-  const uploadColourPhoto = async (colour) => {
-    const slot = form.colorPhotos[colour];
-    if (!slot?.file) return null;
-    const fd = new FormData();
-    fd.append('file', slot.file);
-    const res = await axios.post(`${API}/upload`, fd);
-    return res.data.url;
-  };
-
-  // Same Colour multi-select + per-colour photo mechanism, for Edit Product. Selecting more
-  // than one colour here creates additional products for the extra colours on save (bulk-add
-  // variants from an existing product), same as Add Product's bulk generation.
-  const toggleEditColour = (val) => {
-    setEditModal(prev => {
-      const on = prev.colours.includes(val);
-      const colours = on ? prev.colours.filter(c => c !== val) : [...prev.colours, val];
-      const colorPhotos = {...prev.colorPhotos};
-      if (on) delete colorPhotos[val];
-      return {...prev, colours, colorPhotos};
-    });
-  };
-  const setEditColourPhoto = (colour, file) => setEditModal(m => ({...m, colorPhotos: {...m.colorPhotos, [colour]: {file, preview: URL.createObjectURL(file)}}}));
-  const uploadEditColourPhoto = async (colour) => {
-    const slot = editModal.colorPhotos[colour];
-    if (!slot) return null;
-    if (!slot.file) return slot.serverUrl || null; // keep the existing photo if it wasn't changed
-    const fd = new FormData();
-    fd.append('file', slot.file);
-    const res = await axios.post(`${API}/upload`, fd);
-    return res.data.url;
+  // Uploads each combination's own image (if a new file was chosen) and returns a JSON map
+  // keyed by the combination's comboKey — generalizes the old per-colour-photo mechanism to
+  // any attribute combination, reusing the same /upload endpoint.
+  const uploadComboImages = async (combinations) => {
+    const result = {};
+    for (const c of (combinations || [])) {
+      if (c.imageSlot?.file) {
+        const fd = new FormData();
+        fd.append('file', c.imageSlot.file);
+        const res = await axios.post(`${API}/upload`, fd);
+        result[c.key] = res.data.url;
+      } else if (c.imageSlot?.serverUrl) {
+        result[c.key] = c.imageSlot.serverUrl; // unchanged — keep what was already saved
+      }
+    }
+    return Object.keys(result).length ? JSON.stringify(result) : null;
   };
 
   const uploadImages = async () => {
@@ -2524,50 +2720,41 @@ function App() {
     axios.get(`${API}/digital-products`).then(r => setDigitalProducts(r.data)).catch(() => {});
   };
 
-  // Ad-hoc variant rows (Colour, Size, or any custom type) for categories with no predefined attributes.
-  const addVariantRow = (presetName = '') => setForm(f => ({...f, variants: [...f.variants, { name: presetName, value: '', imageSlot: null }]}));
-  const updateVariantRow = (idx, patch) => setForm(f => ({...f, variants: f.variants.map((v, i) => i === idx ? {...v, ...patch} : v)}));
-  const removeVariantRow = (idx) => setForm(f => ({...f, variants: f.variants.filter((_, i) => i !== idx)}));
-
-  const addEditVariantRow = (presetName = '') => setEditModal(m => ({...m, variants: [...(m.variants||[]), { name: presetName, value: '', imageSlot: null }]}));
-  const updateEditVariantRow = (idx, patch) => setEditModal(m => ({...m, variants: m.variants.map((v, i) => i === idx ? {...v, ...patch} : v)}));
-  const removeEditVariantRow = (idx) => setEditModal(m => ({...m, variants: m.variants.filter((_, i) => i !== idx)}));
-  const setVariantImage = (idx, file) => setForm(f => ({...f, variants: f.variants.map((v, i) => i === idx ? {...v, imageSlot: {file, preview: URL.createObjectURL(file), serverUrl: null}} : v)}));
-  const removeVariantImage = (idx) => setForm(f => ({...f, variants: f.variants.map((v, i) => i === idx ? {...v, imageSlot: null} : v)}));
-  const setEditVariantImage = (idx, file) => setEditModal(m => ({...m, variants: m.variants.map((v, i) => i === idx ? {...v, imageSlot: {file, preview: URL.createObjectURL(file), serverUrl: null}} : v)}));
-  const removeEditVariantImage = (idx) => setEditModal(m => ({...m, variants: m.variants.map((v, i) => i === idx ? {...v, imageSlot: null} : v)}));
-  const uploadVariantImages = async (variants) => {
-    const result = {};
-    for (const v of (variants || [])) {
-      const name = (v.name || '').trim();
-      const value = (v.value || '').trim();
-      if (!name || !value || !v.imageSlot) continue;
-      const key = `${name}|${value}`;
-      if (v.imageSlot.file) {
-        const fd = new FormData();
-        fd.append('file', v.imageSlot.file);
-        const res = await axios.post(`${API}/upload`, fd);
-        result[key] = res.data.url;
-      } else if (v.imageSlot.serverUrl) {
-        result[key] = v.imageSlot.serverUrl;
-      }
-    }
-    return Object.keys(result).length ? JSON.stringify(result) : null;
-  };
-
   const createProduct = async (e) => {
     e.preventDefault();
     try {
+      const enabledCombos = form.combinations.filter(c => c.enabled);
+      if (form.combinations.length > 0 && enabledCombos.length === 0) {
+        showToast('All generated variants are disabled — enable at least one, or remove the variant groups.', 'error');
+        return;
+      }
+      // Duplicate-SKU guard: check the already-loaded tenant product list AND the batch being
+      // submitted right now, so a conflict is reported once, clearly, before any network call —
+      // instead of failing partway through the create loop.
+      if (enabledCombos.length > 0) {
+        const existingSkus = new Set(products.map(p => p.sku?.toLowerCase()));
+        const seenInBatch = new Set();
+        for (const c of enabledCombos) {
+          const sku = (c.sku || '').trim();
+          if (!sku) { showToast('Every variant needs a SKU.', 'error'); return; }
+          const lower = sku.toLowerCase();
+          if (existingSkus.has(lower) || seenInBatch.has(lower)) {
+            showToast(`SKU "${sku}" is already in use — please use a unique SKU for each variant.`, 'error');
+            return;
+          }
+          seenInBatch.add(lower);
+        }
+      }
+
       const imageUrl = await uploadImages();
-      const variantImagesJson = await uploadVariantImages(form.variants);
-      const activeAttrs = catAttrs.filter(a => (form.selectedAttrs[a.name] || []).length > 0);
+      const variantImagesJson = await uploadComboImages(enabledCombos);
       const isRental = form.productType === 'RENTAL';
-      const pricing = isRental
+      const basePricing = isRental
         ? { sellingPrice: null, mrp: null, depositAmount: Number(form.depositAmount) || 0, rentAmount: Number(form.rentAmount) || 0 }
         : { sellingPrice: Number(form.sellingPrice), mrp: Number(form.mrp), depositAmount: null, rentAmount: null };
       const base = {
         name: form.name, category: form.category, subcategory: null,
-        purchasePrice: Number(form.purchasePrice), ...pricing, stockQty: Number(form.stockQty),
+        purchasePrice: Number(form.purchasePrice), ...basePricing, stockQty: Number(form.stockQty),
         lowStockAlertQty: null, imageUrl, active: form.showToWebsite, festiveOffer: form.festiveOffer,
         hsnCode: form.hsnCode || null, gstRate: form.gstRate !== '' ? Number(form.gstRate) : null,
         trackStock: form.trackStock !== false,
@@ -2575,45 +2762,28 @@ function App() {
         description: form.description || null,
         variantImages: variantImagesJson,
       };
-      if (activeAttrs.length > 0) {
-        const combos = cartesian(activeAttrs.map(a => form.selectedAttrs[a.name]));
-        for (const combo of combos) {
-          const attrsObj = {};
-          activeAttrs.forEach((a, i) => { attrsObj[a.name] = combo[i]; });
-          const suffix = combo.map(v => v.replace(/\s+/g,'').substring(0,3).toUpperCase()).join('-');
+      if (enabledCombos.length > 0) {
+        for (const c of enabledCombos) {
+          const colourVal = c.attrs.Colour || c.attrs.Color || null;
+          const comboImageUrl = variantImagesJson ? JSON.parse(variantImagesJson)[c.key] : null;
           await axios.post(`${API}/products`, {
             ...base,
-            color: combo[0] || null,
-            size: combo[1] || null,
-            sku: `${form.sku}-${suffix}`,
-            variantAttrs: JSON.stringify(attrsObj),
-          });
-        }
-      } else if (form.colours.length > 0) {
-        // One product per selected colour, each with its own photo (falls back to the general
-        // Product Images above if a colour-specific photo wasn't uploaded).
-        const otherVariants = form.variants.filter(v => v.name.trim() && v.value.trim());
-        const attrsBase = {};
-        otherVariants.forEach(v => { attrsBase[v.name.trim()] = v.value.trim(); });
-        const sizeVal = otherVariants.find(v => v.name.trim().toLowerCase() === 'size')?.value?.trim() || null;
-        for (const colour of form.colours) {
-          const colourPhotoUrl = await uploadColourPhoto(colour);
-          const suffix = colour.replace(/\s+/g,'').substring(0,3).toUpperCase();
-          const perColourStock = form.colourStocks[colour] !== undefined && form.colourStocks[colour] !== ''
-            ? Number(form.colourStocks[colour])
-            : Number(form.stockQty) || 0;
-          await axios.post(`${API}/products`, {
-            ...base,
-            stockQty: perColourStock,
-            imageUrl: combineImages(colourPhotoUrl, imageUrl),
-            colorPhotoUrl: colourPhotoUrl || null,
-            color: colour, size: sizeVal,
-            sku: `${form.sku}-${suffix}`,
-            variantAttrs: JSON.stringify({...attrsBase, Colour: colour}),
+            sku: c.sku.trim(),
+            purchasePrice: c.purchasePrice !== '' ? Number(c.purchasePrice) : base.purchasePrice,
+            ...(isRental ? {} : {
+              sellingPrice: c.sellingPrice !== '' ? Number(c.sellingPrice) : base.sellingPrice,
+              mrp: c.mrp !== '' ? Number(c.mrp) : base.mrp,
+            }),
+            stockQty: c.stockQty !== '' ? Number(c.stockQty) : base.stockQty,
+            active: c.active, trackStock: c.trackStock,
+            imageUrl: combineImages(comboImageUrl, imageUrl),
+            colorPhotoUrl: comboImageUrl || null,
+            color: colourVal, size: c.attrs.Size || null,
+            variantAttrs: JSON.stringify(c.attrs),
           });
         }
       } else {
-        await axios.post(`${API}/products`, { ...base, ...variantsToPayload(form.variants), sku: form.sku });
+        await axios.post(`${API}/products`, { ...base, sku: form.sku });
       }
       setForm(EMPTY_FORM);
       setImageSlots(makeEmptyImageSlots(maxPhotosForPlan(tenantInfo?.plan)));
@@ -2700,57 +2870,75 @@ function App() {
     setCart(prev => prev.filter(i => i.barcode !== barcode));
   };
 
+  // A product row's attribute map — prefers variantAttrs, falls back to the legacy color/size
+  // columns for rows saved before variantAttrs existed, so old data keeps displaying correctly.
+  const attrsOf = (row) => {
+    if (row.variantAttrs) { try { return JSON.parse(row.variantAttrs); } catch {} }
+    const a = {};
+    if (row.color) a.Colour = row.color;
+    if (row.size) a.Size = row.size;
+    return a;
+  };
+
   const openEdit = (p) => {
-    let editAttrValues = {};
-    if (p.variantAttrs) {
-      try { editAttrValues = JSON.parse(p.variantAttrs); } catch {}
-    } else {
-      if (p.color) editAttrValues['Color'] = p.color;
-      if (p.size)  editAttrValues['Size']  = p.size;
-    }
-    // Ad-hoc variants (used when the product's category has no predefined attributes) —
-    // editable name+value rows, not limited to Colour/Size. Colour is pulled out into its
-    // own multi-select + per-colour-photo picker, same as Add Product.
-    const colourEntry = Object.entries(editAttrValues).find(([name]) => ['colour','color'].includes(name.trim().toLowerCase()));
-    let variantImagesMap = {};
-    if (p.variantImages) { try { variantImagesMap = JSON.parse(p.variantImages); } catch {} }
-    const variants = Object.entries(editAttrValues)
-      .filter(([name]) => !['colour','color'].includes(name.trim().toLowerCase()))
-      .map(([name, value]) => {
-        const imgUrl = variantImagesMap[`${name}|${value}`] || null;
-        return { name, value, imageSlot: imgUrl ? { file: null, preview: `${BACKEND}${imgUrl}`, serverUrl: imgUrl } : null };
-      });
     const makeSlot = (url) => ({
       file: null,
       preview: url ? `${BACKEND}${url}` : null,
       serverUrl: url || null,
     });
     // The colour photo lives inside imageUrl too (for display elsewhere), so exclude it here —
-    // otherwise it'd show twice: once in its own colour tile, once in the general images.
+    // otherwise it'd show twice: once in its own variant tile, once in the general images.
     const existingUrls = (p.imageUrl || '').split(',').filter(Boolean).filter(u => u !== p.colorPhotoUrl);
 
-    // Sibling colour-variant products — same base SKU + category, created together via the
-    // multi-colour bulk-add. Surfacing them here means the colour picker shows the WHOLE
-    // family (not just this one product's own colour), and Save updates siblings in place
+    // Sibling variant products — same base SKU + category, created together as one family.
+    // Generic across ANY attribute (not just colour) so Size×Pages etc. families are also
+    // recognized: the picker shows the WHOLE family, and Save updates siblings in place
     // instead of trying to re-create them (which was crashing with "SKU already exists").
     const baseSku = baseSkuOf(p.sku);
-    const siblings = products.filter(x => x.id !== p.id && x.category === p.category && x.color && baseSkuOf(x.sku) === baseSku);
-    // Full sibling records (not just IDs) — saving needs their own name/price/stock/etc so an
-    // update only touches colour/photo, without clobbering values that can legitimately differ
-    // per colour (e.g. Blue might have different stock left than Black).
-    const siblingByColour = {};
-    siblings.forEach(s => { siblingByColour[s.color] = s; });
+    const siblings = products.filter(x => x.id !== p.id && x.category === p.category && baseSkuOf(x.sku) === baseSku);
+    const family = [p, ...siblings];
 
-    const colours = colourEntry
-      ? [colourEntry[1], ...siblings.map(s => s.color).filter(c => c && c !== colourEntry[1])]
-      : [];
-    const colorPhotos = {};
-    if (colourEntry && p.colorPhotoUrl) colorPhotos[colourEntry[1]] = makeSlot(p.colorPhotoUrl);
-    siblings.forEach(s => { if (s.colorPhotoUrl) colorPhotos[s.color] = makeSlot(s.colorPhotoUrl); });
+    let variantImagesMap = {};
+    family.forEach(f => { if (f.variantImages) { try { Object.assign(variantImagesMap, JSON.parse(f.variantImages)); } catch {} } });
+
+    // Rebuild variant groups (name -> every distinct value seen across the family) from each
+    // row's own attribute map, seeding suggestions from Colour presets / this category's
+    // tenant-defined attribute options where available.
+    const groupValues = {};
+    family.forEach(row => {
+      Object.entries(attrsOf(row)).forEach(([name, value]) => {
+        if (!value) return;
+        if (!groupValues[name]) groupValues[name] = [];
+        if (!groupValues[name].includes(value)) groupValues[name].push(value);
+      });
+    });
+    const catAttrsForCategory = (tenantCategories.find(c => c.name === p.category)?.attributes) || [];
+    const variantGroups = Object.entries(groupValues).map(([name, values]) => ({
+      name, values,
+      suggestions: /colou?r/i.test(name)
+        ? COLOR_PRESETS
+        : (catAttrsForCategory.find(a => a.name.toLowerCase() === name.toLowerCase())?.options || []),
+    }));
+
+    const siblingByComboKey = {};
+    family.forEach(row => { siblingByComboKey[comboKey(attrsOf(row))] = row; });
+
+    const combinations = family.map(row => {
+      const attrs = attrsOf(row);
+      const key = comboKey(attrs);
+      const imgUrl = variantImagesMap[key] || row.colorPhotoUrl || null;
+      return {
+        key, attrs,
+        sku: row.sku || '', purchasePrice: row.purchasePrice ?? '', sellingPrice: row.sellingPrice ?? '',
+        mrp: row.mrp ?? '', stockQty: row.stockQty ?? 0,
+        active: row.active ?? false, trackStock: row.trackStock !== false,
+        enabled: true, imageSlot: imgUrl ? makeSlot(imgUrl) : null,
+        existing: row,
+      };
+    });
 
     // Cap new upload slots to the plan's photo limit, but never drop existing photos (e.g. after a plan downgrade)
     const slotCount = Math.max(maxPhotosForPlan(tenantInfo?.plan), existingUrls.length);
-    const siblingStocks = Object.fromEntries(siblings.map(s => [s.color, s.stockQty ?? 0]));
     setEditModal({
       id: p.id,
       name: p.name,
@@ -2765,13 +2953,10 @@ function App() {
       rentAmount: p.rentAmount ?? '',
       stockQty: p.stockQty ?? 0,
       color: p.color || '', size: p.size || '', barcode: p.barcode,
-      editAttrValues,
-      variants,
-      colours,
-      colorPhotos,
-      siblingByColour,
-      siblingStocks,
-      showColourPicker: !!colourEntry,
+      ownComboKey: comboKey(attrsOf(p)),
+      variantGroups,
+      combinations,
+      siblingByComboKey,
       featured: p.featured ?? false,
       festiveOffer: p.festiveOffer ?? false,
       rentalAvailable: p.rentalAvailable ?? false,
@@ -2788,28 +2973,31 @@ function App() {
     });
   };
 
-  // Unchecking a colour never deleted its underlying product before — it just stayed out of
-  // this save, so reopening Edit kept rediscovering it as a sibling. Deleting it is real data
-  // loss (its own stock/barcode), so confirm first instead of doing it silently.
+  // Removing a value that an existing sibling combination depended on never deleted that
+  // product before (colour-only, pre-existing) — it just stayed out of the save, so reopening
+  // Edit kept rediscovering it. Deleting it is real data loss (its own stock/barcode), so
+  // confirm first instead of doing it silently. Generalized to any attribute combination.
   const saveEdit = async () => {
-    const removedColours = Object.keys(editModal.siblingByColour || {})
-      .filter(c => !(editModal.colours || []).includes(c));
-    if (removedColours.length === 0) {
+    const enabledKeys = new Set((editModal.combinations || []).filter(c => c.enabled).map(c => c.key));
+    const removedExisting = Object.entries(editModal.siblingByComboKey || {})
+      .filter(([key, row]) => row.id !== editModal.id && !enabledKeys.has(key));
+    if (removedExisting.length === 0) {
       await performEditSave();
       return;
     }
+    const labels = removedExisting.map(([, row]) => variantLabel(row) || row.sku).join(', ');
     setConfirmDialog({
-      title: `Remove Colour Variant${removedColours.length > 1 ? 's' : ''}`,
-      message: `Unchecking ${removedColours.join(', ')} will permanently delete ${removedColours.length > 1 ? 'those colour products' : 'that colour product'} (SKU and stock included). This cannot be undone. Continue?`,
+      title: `Remove Variant${removedExisting.length > 1 ? 's' : ''}`,
+      message: `Removing ${labels} will permanently delete ${removedExisting.length > 1 ? 'those variants' : 'that variant'} (SKU and stock included) — unless it already has order history, in which case it will be deactivated instead of deleted. This cannot be undone. Continue?`,
       onConfirm: async () => {
         setConfirmDialog(null);
         try {
-          for (const c of removedColours) {
-            const sib = editModal.siblingByColour[c];
-            if (sib) await axios.delete(`${API}/products/${sib.id}`);
+          for (const [, row] of removedExisting) {
+            const res = await axios.delete(`${API}/products/${row.id}`);
+            if (res.data?.deactivated) showToast(`"${row.sku}" has order history — deactivated instead of deleted.`);
           }
         } catch (err) {
-          showToast('Failed to remove colour variant: ' + (err.response?.data?.error || err.message), 'error');
+          showToast('Failed to remove variant: ' + (err.response?.data?.error || err.message), 'error');
           return;
         }
         await performEditSave();
@@ -2819,120 +3007,107 @@ function App() {
 
   const performEditSave = async () => {
     try {
-    const savedUrls = [];
-    for (const slot of editModal.imageSlots) {
-      if (slot.file) {
-        const fd = new FormData();
-        fd.append('file', slot.file);
-        const r = await axios.post(`${API}/upload`, fd);
-        savedUrls.push(r.data.url);
-      } else if (slot.serverUrl) {
-        savedUrls.push(slot.serverUrl);
+      const savedUrls = [];
+      for (const slot of editModal.imageSlots) {
+        if (slot.file) {
+          const fd = new FormData();
+          fd.append('file', slot.file);
+          const r = await axios.post(`${API}/upload`, fd);
+          savedUrls.push(r.data.url);
+        } else if (slot.serverUrl) {
+          savedUrls.push(slot.serverUrl);
+        }
       }
-    }
-    const imageUrl = savedUrls.join(',') || null;
-    const editVariantImagesJson = await uploadVariantImages(editModal.variants || []);
-    const editCatDef = tenantCategories.find(c => c.name === editModal.category);
-    const editAttrs = editCatDef?.attributes || [];
-    const attrVals = editModal.editAttrValues || {};
-    const isRental = editModal.productType === 'RENTAL';
-    const pricing = isRental
-      ? { sellingPrice: null, mrp: null, depositAmount: Number(editModal.depositAmount) || 0, rentAmount: Number(editModal.rentAmount) || 0 }
-      : { sellingPrice: Number(editModal.sellingPrice), mrp: Number(editModal.mrp), depositAmount: null, rentAmount: null };
-    const base = {
-      name: editModal.name,
-      description: editModal.description,
-      category: editModal.category,
-      purchasePrice: Number(editModal.purchasePrice),
-      ...pricing,
-      productType: editModal.productType || 'OTHER',
-      stockQty: Number(editModal.stockQty),
-      lowStockAlertQty: null,
-      featured: editModal.featured,
-      festiveOffer: editModal.festiveOffer ?? false,
-      rentalAvailable: editModal.rentalAvailable ?? false,
-      active: editModal.showToWebsite,
-      hsnCode: editModal.hsnCode || null,
-      gstRate: editModal.gstRate !== '' && editModal.gstRate != null ? Number(editModal.gstRate) : null,
-      trackStock: editModal.trackStock !== false,
-      variantImages: editVariantImagesJson,
-      discountEnabled: editModal.discountEnabled ?? false,
-      discountType: editModal.discountEnabled ? (editModal.discountType || 'PERCENT') : null,
-      discountValue: editModal.discountEnabled && editModal.discountValue !== '' ? Number(editModal.discountValue) : null,
-      discountStart: editModal.discountEnabled && editModal.discountStart ? editModal.discountStart : null,
-      discountEnd: editModal.discountEnabled && editModal.discountEnd ? editModal.discountEnd : null,
-    };
-      if (editAttrs.length > 0) {
-        const color = attrVals[editAttrs[0]?.name] || null;
-        const size = attrVals[editAttrs[1]?.name] || null;
-        const variantAttrs = Object.keys(attrVals).length > 0 ? JSON.stringify(attrVals) : null;
+      const imageUrl = savedUrls.join(',') || null;
+      const isRental = editModal.productType === 'RENTAL';
+      const pricing = isRental
+        ? { sellingPrice: null, mrp: null, depositAmount: Number(editModal.depositAmount) || 0, rentAmount: Number(editModal.rentAmount) || 0 }
+        : { sellingPrice: Number(editModal.sellingPrice), mrp: Number(editModal.mrp), depositAmount: null, rentAmount: null };
+      const base = {
+        name: editModal.name,
+        description: editModal.description,
+        category: editModal.category,
+        purchasePrice: Number(editModal.purchasePrice),
+        ...pricing,
+        productType: editModal.productType || 'OTHER',
+        stockQty: Number(editModal.stockQty),
+        lowStockAlertQty: null,
+        featured: editModal.featured,
+        festiveOffer: editModal.festiveOffer ?? false,
+        rentalAvailable: editModal.rentalAvailable ?? false,
+        active: editModal.showToWebsite,
+        hsnCode: editModal.hsnCode || null,
+        gstRate: editModal.gstRate !== '' && editModal.gstRate != null ? Number(editModal.gstRate) : null,
+        trackStock: editModal.trackStock !== false,
+        discountEnabled: editModal.discountEnabled ?? false,
+        discountType: editModal.discountEnabled ? (editModal.discountType || 'PERCENT') : null,
+        discountValue: editModal.discountEnabled && editModal.discountValue !== '' ? Number(editModal.discountValue) : null,
+        discountStart: editModal.discountEnabled && editModal.discountStart ? editModal.discountStart : null,
+        discountEnd: editModal.discountEnabled && editModal.discountEnd ? editModal.discountEnd : null,
+      };
+
+      const enabledCombos = (editModal.combinations || []).filter(c => c.enabled);
+
+      // Duplicate-SKU guard: a combo keeping its own existing SKU is fine; only flag a SKU
+      // that collides with some OTHER product (in this tenant) or another row in this batch.
+      if (enabledCombos.length > 0) {
+        const familyIds = new Set((editModal.combinations || []).map(c => c.existing?.id).filter(Boolean));
+        const existingSkus = new Set(products.filter(p => !familyIds.has(p.id)).map(p => p.sku?.toLowerCase()));
+        const seenInBatch = new Set();
+        for (const c of enabledCombos) {
+          const sku = (c.sku || '').trim();
+          if (!sku) { showToast('Every variant needs a SKU.', 'error'); return; }
+          const lower = sku.toLowerCase();
+          if (existingSkus.has(lower) || seenInBatch.has(lower)) {
+            showToast(`SKU "${sku}" is already in use — please use a unique SKU for each variant.`, 'error');
+            return;
+          }
+          seenInBatch.add(lower);
+        }
+      }
+
+      if (enabledCombos.length === 0) {
+        // No variant groups defined — plain single-product edit.
         await axios.put(`${API}/products/${editModal.id}`, {
-          ...base, color, size, variantAttrs, sku: editModal.sku, barcode: editModal.barcode, imageUrl,
+          ...base, color: null, size: null, variantAttrs: null,
+          sku: editModal.sku, barcode: editModal.barcode, imageUrl, colorPhotoUrl: null,
         });
       } else {
-        const otherVariants = (editModal.variants || []).filter(v => v.name.trim() && v.value.trim());
-        const attrsBase = {};
-        otherVariants.forEach(v => { attrsBase[v.name.trim()] = v.value.trim(); });
-        const sizeVal = otherVariants.find(v => v.name.trim().toLowerCase() === 'size')?.value?.trim() || null;
-        const colours = editModal.colours || [];
-        const siblingByColour = editModal.siblingByColour || {};
+        const variantImagesJson = await uploadComboImages(enabledCombos);
+        const imagesMap = variantImagesJson ? JSON.parse(variantImagesJson) : {};
 
-        if (colours.length === 0) {
-          const variantAttrs = Object.keys(attrsBase).length > 0 ? JSON.stringify(attrsBase) : null;
-          await axios.put(`${API}/products/${editModal.id}`, {
-            ...base, color: null, size: sizeVal, variantAttrs,
-            sku: editModal.sku, barcode: editModal.barcode,
-            imageUrl, colorPhotoUrl: null,
-          });
-        } else {
-          // Whichever selected colour is still this product's own original colour stays on
-          // this product; if that got deselected, just keep whatever's first in the list.
-          const myColour = colours.includes(editModal.color) ? editModal.color : colours[0];
-          const myPhotoUrl = await uploadEditColourPhoto(myColour);
-          await axios.put(`${API}/products/${editModal.id}`, {
+        // Whichever enabled combination still matches this product's own original attribute
+        // set stays on this product's id; if that combination was removed, this id is
+        // repurposed for the first remaining combo without an existing match of its own
+        // (same fallback the old colour-only code used: "stays on this product; if
+        // deselected, keep whatever's first").
+        const primary = enabledCombos.find(c => c.key === editModal.ownComboKey)
+          || enabledCombos.find(c => !c.existing || c.existing.id === editModal.id)
+          || enabledCombos[0];
+
+        for (const c of enabledCombos) {
+          const comboImageUrl = imagesMap[c.key] || null;
+          const payload = {
             ...base,
-            color: myColour, size: sizeVal,
-            variantAttrs: JSON.stringify({...attrsBase, Colour: myColour}),
-            sku: editModal.sku, barcode: editModal.barcode,
-            imageUrl: combineImages(myPhotoUrl, imageUrl),
-            colorPhotoUrl: myPhotoUrl || null,
-          });
-
-          // Every other selected colour: if a sibling product for it already exists, update
-          // it in place (only colour/photo — its own name/price/stock are left untouched, since
-          // those can legitimately differ per colour). Otherwise create a new one, same as Add.
-          for (const colour of colours.filter(c => c !== myColour)) {
-            const colourPhotoUrl = await uploadEditColourPhoto(colour);
-            const sibling = siblingByColour[colour];
-            if (sibling) {
-              const updatedSiblingStock = editModal.siblingStocks?.[colour] !== undefined
-                ? Number(editModal.siblingStocks[colour])
-                : sibling.stockQty;
-              await axios.put(`${API}/products/${sibling.id}`, {
-                name: sibling.name, category: sibling.category,
-                purchasePrice: sibling.purchasePrice, sellingPrice: sibling.sellingPrice, mrp: sibling.mrp,
-                productType: sibling.productType || 'OTHER', depositAmount: sibling.depositAmount, rentAmount: sibling.rentAmount,
-                stockQty: updatedSiblingStock, lowStockAlertQty: null,
-                featured: sibling.featured, festiveOffer: sibling.festiveOffer ?? false,
-                rentalAvailable: sibling.rentalAvailable ?? false, active: sibling.active,
-                color: colour, size: sizeVal,
-                variantAttrs: JSON.stringify({...attrsBase, Colour: colour}),
-                sku: sibling.sku, barcode: sibling.barcode,
-                imageUrl: combineImages(colourPhotoUrl, imageUrl),
-                colorPhotoUrl: colourPhotoUrl || null,
-              });
-            } else {
-              const suffix = colour.replace(/\s+/g,'').substring(0,3).toUpperCase();
-              await axios.post(`${API}/products`, {
-                ...base,
-                stockQty: editModal.siblingStocks?.[colour] !== undefined ? Number(editModal.siblingStocks[colour]) : 0,
-                color: colour, size: sizeVal,
-                variantAttrs: JSON.stringify({...attrsBase, Colour: colour}),
-                sku: `${editModal.sku}-${suffix}`,
-                imageUrl: combineImages(colourPhotoUrl, imageUrl),
-                colorPhotoUrl: colourPhotoUrl || null,
-              });
-            }
+            purchasePrice: c.purchasePrice !== '' ? Number(c.purchasePrice) : base.purchasePrice,
+            ...(isRental ? {} : {
+              sellingPrice: c.sellingPrice !== '' ? Number(c.sellingPrice) : base.sellingPrice,
+              mrp: c.mrp !== '' ? Number(c.mrp) : base.mrp,
+            }),
+            stockQty: c.stockQty !== '' ? Number(c.stockQty) : base.stockQty,
+            active: c.active, trackStock: c.trackStock,
+            color: c.attrs.Colour || c.attrs.Color || null, size: c.attrs.Size || null,
+            variantAttrs: JSON.stringify(c.attrs),
+            sku: c.sku.trim(),
+            imageUrl: combineImages(comboImageUrl, imageUrl),
+            colorPhotoUrl: comboImageUrl || null,
+          };
+          if (c.key === primary.key) {
+            await axios.put(`${API}/products/${editModal.id}`, { ...payload, barcode: editModal.barcode });
+          } else if (c.existing) {
+            await axios.put(`${API}/products/${c.existing.id}`, { ...payload, barcode: c.existing.barcode });
+          } else {
+            await axios.post(`${API}/products`, payload);
           }
         }
       }
@@ -3018,25 +3193,23 @@ function App() {
 
   const filteredProducts = products.filter(matchesInventorySearch);
 
-  // Group colour-variant siblings (same category + base SKU — the product's "parent" identity,
+  // Group ANY variant siblings (same category + base SKU — the product's "parent" identity,
   // never the display name) into one family — every product always renders as a single parent
-  // row with its variants nested underneath, search or not.
+  // row with its variants nested underneath, search or not. Generic across every attribute
+  // (Colour, Size, Pages, Material, …), not just colour — a product's siblings may differ by
+  // any variant dimension and are still recognized as one family here.
   const productFamilies = (() => {
     const seen = new Set();
     const result = [];
     for (const p of products) {
       if (seen.has(p.id)) continue;
       seen.add(p.id);
-      if (p.color) {
-        const baseSku = baseSkuOf(p.sku);
-        const siblings = products.filter(x =>
-          x.category === p.category && x.color && baseSkuOf(x.sku) === baseSku
-        );
-        if (siblings.length > 1) {
-          siblings.forEach(s => seen.add(s.id));
-          result.push({ isSingle: false, products: siblings.sort((a, b) => (a.color||'').localeCompare(b.color||'')) });
-          continue;
-        }
+      const baseSku = baseSkuOf(p.sku);
+      const siblings = products.filter(x => x.category === p.category && baseSkuOf(x.sku) === baseSku);
+      if (siblings.length > 1) {
+        siblings.forEach(s => seen.add(s.id));
+        result.push({ isSingle: false, products: siblings.sort((a, b) => variantLabel(a).localeCompare(variantLabel(b))) });
+        continue;
       }
       result.push({ isSingle: true, products: [p] });
     }
@@ -3549,47 +3722,44 @@ function App() {
             if (q && !p.name?.toLowerCase().includes(q) && !p.sku?.toLowerCase().includes(q) && !p.barcode?.toLowerCase().includes(q) && !variantLabel(p).toLowerCase().includes(q)) return false;
             return true;
           });
-          // Detect color siblings for a product (same base SKU + category, different colors)
+          // Detect variant siblings for a product (same base SKU + category, any attribute)
           const getColorSiblings = (p) => {
-            if (!p.color) return [];
             const base = baseSkuOf(p.sku);
-            return products.filter(x => x.id !== p.id && x.category === p.category && x.color && baseSkuOf(x.sku) === base);
+            return products.filter(x => x.id !== p.id && x.category === p.category && baseSkuOf(x.sku) === base);
           };
-          // When a product card is clicked, either add directly or open variant picker for grouped colors
+          // When a product card is clicked, either add directly or open variant picker for grouped variants
           const handleCatalogAdd = (p) => {
             const siblings = getColorSiblings(p);
             if (siblings.length > 0) {
-              // Show all color variants including current product
-              const allVariants = [p, ...siblings].sort((a, b) => (a.color || '').localeCompare(b.color || ''));
+              // Show all variants including current product
+              const allVariants = [p, ...siblings].sort((a, b) => variantLabel(a).localeCompare(variantLabel(b)));
               setCatalogVariantModal({ canonical: p, variants: allVariants });
             } else {
               addProductToCart(p);
             }
           };
-          // Collapse colour-variant siblings (same category + base SKU) into one card —
-          // same grouping convention as the Inventory table — so a product with
-          // Blue/Black/White variants shows once, not three times. Choosing the colour
-          // happens via the existing variant picker (handleCatalogAdd above).
+          // Collapse variant siblings (same category + base SKU) into one card — same grouping
+          // convention as the Inventory table, generic across any attribute — so a product
+          // with Blue/Black/White variants (or Size/Pages, etc.) shows once, not N times.
+          // Choosing the variant happens via the existing picker (handleCatalogAdd above).
           const catalogFamilies = (() => {
             const seen = new Set();
             const result = [];
             for (const p of catalogProducts) {
               if (seen.has(p.id)) continue;
               seen.add(p.id);
-              if (p.color) {
-                const base = baseSkuOf(p.sku);
-                const siblings = catalogProducts.filter(x => x.category === p.category && x.color && baseSkuOf(x.sku) === base);
-                if (siblings.length > 1) {
-                  siblings.forEach(s => seen.add(s.id));
-                  result.push([...siblings].sort((a, b) => {
-                    // Prefer an in-stock sibling as the card's representative so the merged
-                    // card isn't wrongly shown/disabled as sold-out when other colours aren't.
-                    const aOos = (a.stockQty ?? 0) <= 0, bOos = (b.stockQty ?? 0) <= 0;
-                    if (aOos !== bOos) return aOos ? 1 : -1;
-                    return (a.color || '').localeCompare(b.color || '');
-                  })[0]);
-                  continue;
-                }
+              const base = baseSkuOf(p.sku);
+              const siblings = catalogProducts.filter(x => x.category === p.category && baseSkuOf(x.sku) === base);
+              if (siblings.length > 1) {
+                siblings.forEach(s => seen.add(s.id));
+                result.push([...siblings].sort((a, b) => {
+                  // Prefer an in-stock sibling as the card's representative so the merged
+                  // card isn't wrongly shown/disabled as sold-out when other variants aren't.
+                  const aOos = (a.stockQty ?? 0) <= 0, bOos = (b.stockQty ?? 0) <= 0;
+                  if (aOos !== bOos) return aOos ? 1 : -1;
+                  return variantLabel(a).localeCompare(variantLabel(b));
+                })[0]);
+                continue;
               }
               result.push(p);
             }
@@ -3671,7 +3841,7 @@ function App() {
               <div className="modal-overlay" onClick={() => setCatalogVariantModal(null)}>
                 <div className="modal-box" style={{maxWidth:400}} onClick={e => e.stopPropagation()}>
                   <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16}}>
-                    <h3 style={{margin:0,fontSize:15,fontWeight:700}}>Choose Colour Variant</h3>
+                    <h3 style={{margin:0,fontSize:15,fontWeight:700}}>Choose Variant</h3>
                     <button onClick={() => setCatalogVariantModal(null)} style={{background:'none',border:'none',fontSize:18,cursor:'pointer',color:'#6b7280'}}>×</button>
                   </div>
                   <div style={{fontSize:14,color:'#374151',marginBottom:12,fontWeight:600}}>{catalogVariantModal.canonical.name}</div>
@@ -3679,19 +3849,20 @@ function App() {
                     {catalogVariantModal.variants.map(v => {
                       const vImgUrl = firstImgUrl(v);
                       const vOos = (v.stockQty ?? 0) <= 0;
+                      const vLabel = variantLabel(v) || v.sku;
                       return (
                         <button
                           key={v.id}
                           disabled={vOos}
                           onClick={() => { addProductToCart(v); setCatalogVariantModal(null); }}
                           style={{padding:0,border:`2px solid ${vOos ? '#e5e7eb' : 'var(--burgundy)'}`,borderRadius:10,background:vOos?'#f9fafb':'var(--burgundy-l)',cursor:vOos?'not-allowed':'pointer',opacity:vOos?0.55:1,overflow:'hidden',display:'flex',flexDirection:'column',alignItems:'stretch'}}
-                          title={vOos ? `${v.color} — out of stock` : v.color}
+                          title={vOos ? `${vLabel} — out of stock` : vLabel}
                         >
                           {vImgUrl
-                            ? <img src={`${BACKEND}${vImgUrl}`} alt={v.color} style={{width:'100%',height:70,objectFit:'cover'}} onError={e=>{e.currentTarget.style.display='none';}} />
+                            ? <img src={`${BACKEND}${vImgUrl}`} alt={vLabel} style={{width:'100%',height:70,objectFit:'cover'}} onError={e=>{e.currentTarget.style.display='none';}} />
                             : <div style={{height:70,display:'flex',alignItems:'center',justifyContent:'center',fontSize:28,background:'#f3f4f6'}}>📦</div>}
                           <div style={{padding:'6px 4px',textAlign:'center'}}>
-                            <div style={{fontSize:12,fontWeight:600,color:'#1f2937'}}>{v.color}</div>
+                            <div style={{fontSize:12,fontWeight:600,color:'#1f2937'}}>{vLabel}</div>
                             <div style={{fontSize:11,color:vOos?'#ef4444':'#059669',marginTop:2}}>{vOos ? 'Out of stock' : `${v.stockQty} in stock`}</div>
                           </div>
                         </button>
@@ -3804,7 +3975,7 @@ function App() {
                     const updated = [...tenantCategories, newCat];
                     setTenantCategories(updated);
                     saveTenantCategories(updated);
-                    setForm(f => ({...f, category: name, selectedAttrs: {}}));
+                    setForm(f => ({...f, category: name, variantGroups: [], combinations: []}));
                     setNewCatDraft({name:'', attributes:[]});
                     setNewAttrDraft({name:'', options:''});
                     showToast('Category Successfully added');
@@ -3820,7 +3991,7 @@ function App() {
             ) : (
               <select value={form.category}
                 onChange={e => {
-                  setForm(f => ({...f, category: e.target.value, selectedAttrs: {}}));
+                  setForm(f => ({...f, category: e.target.value, variantGroups: [], combinations: []}));
                 }} required>
                 <option value="">Select Category</option>
                 {tenantCategories.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
@@ -3828,113 +3999,14 @@ function App() {
               </select>
             )}
 
-            {catAttrs.length > 0 && form.category && form.category !== '__new__' && (
-              <>
-                {catAttrs.map(attr => (
-                  <ChipGroup key={attr.name} label={attr.name} options={attr.options}
-                    selected={form.selectedAttrs[attr.name] || []}
-                    onToggle={val => toggleAttr(attr.name, val)}
-                    onSelectAll={() => setForm(f => ({...f, selectedAttrs: {...f.selectedAttrs, [attr.name]: [...attr.options]}}))}
-                    onClear={() => setForm(f => ({...f, selectedAttrs: {...f.selectedAttrs, [attr.name]: []}}))}
-                  />
-                ))}
-                {(() => {
-                  const active = catAttrs.filter(a => (form.selectedAttrs[a.name]||[]).length > 0);
-                  if (active.length === 0) return null;
-                  const total = active.reduce((acc, a) => acc * (form.selectedAttrs[a.name]||[]).length, 1);
-                  const desc = active.map(a => `${(form.selectedAttrs[a.name]||[]).length} ${a.name}`).join(' × ');
-                  return <p className="combo-info">Will create <strong>{total}</strong> product{total > 1 ? 's' : ''} ({desc})</p>;
-                })()}
-              </>
-            )}
-
-            {catAttrs.length === 0 && (
-              <div className="variants-section">
-                <div className="modal-label">Variants <span style={{fontWeight:400,color:'#9ca3af',textTransform:'none',letterSpacing:0}}>(optional — Colour, Size, or add your own)</span></div>
-
-                {form.showColourPicker && (
-                  <div className="variant-block">
-                    <ChipGroup label="Colour" options={COLOR_PRESETS} selected={form.colours}
-                      onToggle={toggleColour}
-                      onSelectAll={() => setForm(f => ({...f, colours: [...COLOR_PRESETS]}))}
-                      onClear={() => setForm(f => ({...f, colours: [], colorPhotos: {}}))} />
-                    {form.colours.length > 0 && (
-                      <div className="colour-photo-row">
-                        <div className="modal-label" style={{marginTop:8}}>Photo per colour <span style={{fontWeight:400,color:'#9ca3af',textTransform:'none',letterSpacing:0}}>(optional — falls back to Product Images below if skipped)</span></div>
-                        <div className="colour-photo-tiles">
-                          {form.colours.map(c => (
-                            <label key={c} className="colour-photo-tile">
-                              {form.colorPhotos[c]?.preview ? (
-                                <img src={form.colorPhotos[c].preview} alt={c} />
-                              ) : (
-                                <span className="colour-photo-plus">＋</span>
-                              )}
-                              <input type="file" accept="image/*" style={{display:'none'}}
-                                onChange={e => { const f = e.target.files?.[0]; if (f) setColourPhoto(c, f); }} />
-                              <span className="colour-photo-label">
-                                {COLOR_CSS[c] && <span className="csf-swatch" style={{background: COLOR_CSS[c]}} />}
-                                {c}
-                              </span>
-                            </label>
-                          ))}
-                        </div>
-                        <div className="modal-label" style={{marginTop:12}}>Stock per colour <span style={{fontWeight:400,color:'#9ca3af',textTransform:'none',letterSpacing:0}}>(leave blank to use the Stock Quantity field below for all)</span></div>
-                        <div className="colour-stock-list">
-                          {form.colours.map(c => (
-                            <div key={c} className="colour-stock-item">
-                              {COLOR_CSS[c] && <span className="csf-swatch" style={{background: COLOR_CSS[c], flexShrink:0}} />}
-                              <span className="colour-stock-name">{c}</span>
-                              <input type="number" min="0" className="colour-stock-input"
-                                placeholder="Qty"
-                                value={form.colourStocks[c] ?? ''}
-                                onChange={e => setForm(f => ({...f, colourStocks: {...f.colourStocks, [c]: e.target.value}}))} />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {form.variants.map((v, idx) => (
-                  <div key={idx} className="variant-block">
-                    <div className="variant-block-head">
-                      <input className="variant-name-inp" placeholder="Variant name e.g. Material"
-                        value={v.name} onChange={e => updateVariantRow(idx, { name: e.target.value })} />
-                      <button type="button" className="variant-remove-btn" onClick={() => removeVariantRow(idx)}>✕</button>
-                    </div>
-                    {v.name.trim().toLowerCase() === 'size' ? (
-                      <ColorSizeInput label="" presets={SIZE_PRESETS}
-                        value={v.value} onChange={val => updateVariantRow(idx, { value: val })} />
-                    ) : (
-                      <input placeholder="Value" value={v.value} onChange={e => updateVariantRow(idx, { value: e.target.value })} />
-                    )}
-                    {v.name.trim().toLowerCase() !== 'size' && (
-                      <div className="variant-img-row">
-                        {v.imageSlot?.preview ? (
-                          <div className="variant-img-preview">
-                            <img src={v.imageSlot.preview} alt="variant" />
-                            <button type="button" className="variant-img-remove" onClick={() => removeVariantImage(idx)}>✕</button>
-                          </div>
-                        ) : (
-                          <label className="variant-img-upload">
-                            <span>＋ Variant Image</span>
-                            <input type="file" accept="image/*" style={{display:'none'}}
-                              onChange={e => { const f = e.target.files?.[0]; if (f) setVariantImage(idx, f); }} />
-                          </label>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-                <div className="variant-add-row">
-                  {!form.showColourPicker && (
-                    <button type="button" className="chip-action" onClick={() => setForm(f => ({...f, showColourPicker: true}))}>+ Colour</button>
-                  )}
-                  <button type="button" className="chip-action" onClick={() => addVariantRow('Size')}>+ Size</button>
-                  <button type="button" className="chip-action" onClick={() => addVariantRow('')}>+ Custom Variant</button>
-                </div>
-              </div>
+            {form.category && form.category !== '__new__' && (
+              <VariantGroupsBuilder
+                groups={form.variantGroups} setGroups={setFormGroups}
+                combinations={form.combinations} setCombinations={setFormCombinations}
+                baseSku={form.sku}
+                basePricing={{ purchasePrice: form.purchasePrice, sellingPrice: form.sellingPrice, mrp: form.mrp, stockQty: form.stockQty, active: form.showToWebsite }}
+                quickAdds={quickAddsForForm}
+              />
             )}
 
             <input
@@ -4028,11 +4100,9 @@ function App() {
               </label>
             )}
             <button>
-              {(() => {
-                const active = catAttrs.filter(a => (form.selectedAttrs[a.name]||[]).length > 0);
-                const total = active.length > 0 ? active.reduce((acc, a) => acc * (form.selectedAttrs[a.name]||[]).length, 1) : 0;
-                return total > 1 ? `Add ${total} Products` : 'Add Product';
-              })()}
+              {form.combinations.filter(c => c.enabled).length > 1
+                ? `Add ${form.combinations.filter(c => c.enabled).length} Products`
+                : 'Add Product'}
             </button>
 
               </form>
@@ -4161,9 +4231,9 @@ function App() {
                         <td className="inv-var">
                           <div className="inv-swatch-row">
                             {family.products.map(v => (
-                              <span key={v.id} title={v.color} style={{display:'inline-flex',alignItems:'center',gap:3,background:'#fff',border:'1px solid #e2e8f0',borderRadius:12,padding:'2px 7px',fontSize:11,fontWeight:600,whiteSpace:'nowrap'}}>
-                                <span style={{width:8,height:8,borderRadius:'50%',background:COLOR_CSS[v.color]||'#ccc',display:'inline-block',border:'1px solid #ccc',flexShrink:0}}></span>
-                                {v.color}
+                              <span key={v.id} title={variantLabel(v)} style={{display:'inline-flex',alignItems:'center',gap:3,background:'#fff',border:'1px solid #e2e8f0',borderRadius:12,padding:'2px 7px',fontSize:11,fontWeight:600,whiteSpace:'nowrap'}}>
+                                {v.color && <span style={{width:8,height:8,borderRadius:'50%',background:COLOR_CSS[v.color]||'#ccc',display:'inline-block',border:'1px solid #ccc',flexShrink:0}}></span>}
+                                {variantLabel(v) || v.sku}
                               </span>
                             ))}
                           </div>
@@ -4175,11 +4245,17 @@ function App() {
                         <td className="inv-action-cell">
                           <RowActionMenu id={`f-${famKey}`} openId={invMenuOpen} setOpenId={setInvMenuOpen} items={[
                             { icon: 'print', label: 'Print Label', onClick: () => setCatalogVariantModal({ canonical: rep, variants: family.products }) },
-                            { icon: 'trash', label: 'Delete All Variants', onClick: () => { if(window.confirm(`Delete all ${family.products.length} colour variants of "${rep.name}"?`)) Promise.all(family.products.map(v => axios.delete(`${API}/products/${v.id}`))).then(() => { loadProducts(); showToast('All variants deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete.', 'error')); } },
+                            { icon: 'trash', label: 'Delete All Variants', onClick: () => { if(window.confirm(`Delete all ${family.products.length} variants of "${rep.name}"?`)) Promise.all(family.products.map(v => axios.delete(`${API}/products/${v.id}`))).then(results => {
+                              loadProducts();
+                              const deactivated = results.filter(r => r.data?.deactivated).length;
+                              showToast(deactivated > 0
+                                ? `${results.length - deactivated} variant(s) deleted, ${deactivated} deactivated (has order history).`
+                                : 'All variants deleted');
+                            }).catch(err => showToast(err.response?.data?.error || 'Failed to delete.', 'error')); } },
                           ]} />
                         </td>
                       </tr>
-                      {/* Expanded variant child rows — one per colour, no limit */}
+                      {/* Expanded variant child rows — one per variant, no limit */}
                       {isExpanded && family.products.map(v => {
                         const isLowV = (v.stockQty ?? 0) < 5;
                         const isOutV = v.stockQty === 0;
@@ -4189,7 +4265,7 @@ function App() {
                             <td className="inv-name-cell inv-subcell">{v.name}</td>
                             <td className="inv-cat inv-subcell">{v.category}</td>
                             <td className="inv-var">
-                              <span style={{width:9,height:9,borderRadius:'50%',background:COLOR_CSS[v.color]||'#ccc',display:'inline-block',border:'1px solid #ccc',marginRight:6,verticalAlign:'middle',flexShrink:0}}></span>
+                              {v.color && <span style={{width:9,height:9,borderRadius:'50%',background:COLOR_CSS[v.color]||'#ccc',display:'inline-block',border:'1px solid #ccc',marginRight:6,verticalAlign:'middle',flexShrink:0}}></span>}
                               {variantLabel(v) || '—'}
                             </td>
                             <td className="inv-barcode-cell">
@@ -4204,7 +4280,7 @@ function App() {
                               <RowActionMenu id={`v-${v.id}`} openId={invMenuOpen} setOpenId={setInvMenuOpen} items={[
                                 { icon: 'edit', label: 'Edit Product', onClick: () => openEdit(v) },
                                 { icon: 'print', label: 'Print Label', onClick: () => setLabelModal({product:v, stickerType:'two-row', qty:1}) },
-                                { icon: 'trash', label: 'Delete Product', onClick: () => { if(window.confirm(`Delete "${v.name}" (${v.color})?`)) axios.delete(`${API}/products/${v.id}`).then(() => { loadProducts(); showToast('Variant deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete.', 'error')); } },
+                                { icon: 'trash', label: 'Delete Product', onClick: () => { if(window.confirm(`Delete "${v.name}" (${variantLabel(v) || v.sku})?`)) axios.delete(`${API}/products/${v.id}`).then(res => { loadProducts(); showToast(res.data?.deactivated ? 'Variant has order history — deactivated instead of deleted.' : 'Variant deleted'); }).catch(err => showToast(err.response?.data?.error || 'Failed to delete.', 'error')); } },
                               ]} />
                             </td>
                           </tr>
@@ -7601,8 +7677,6 @@ function App() {
 
       {/* ── Edit Product Modal ── */}
       {editModal && (() => {
-        const editCatDef = tenantCategories.find(c => c.name === editModal.category);
-        const editAttrs = editCatDef?.attributes || [];
         return (
         <div className="modal-overlay" onClick={() => setEditModal(null)}>
           <div className="modal-box edit-modal-box" onClick={e => e.stopPropagation()}>
@@ -7736,140 +7810,22 @@ function App() {
               )}
             </div>
 
-            {/* Variant attributes — single-select per attribute */}
-            {editAttrs.length > 0 && (
-              <div style={{marginTop:'12px',display:'flex',flexDirection:'column',gap:10}}>
-                {editAttrs.map(attr => (
-                  <div key={attr.name}>
-                    <label className="modal-label">{attr.name}</label>
-                    <div style={{display:'flex',flexWrap:'wrap',gap:6,marginTop:4}}>
-                      <span onClick={() => setEditModal(m => {const v={...m.editAttrValues}; delete v[attr.name]; return {...m,editAttrValues:v};})}
-                        style={{padding:'4px 12px',borderRadius:20,border:'1.5px solid '+(!(editModal.editAttrValues||{})[attr.name]?'#1E3A5F':'#ddd'),
-                          background:!(editModal.editAttrValues||{})[attr.name]?'#1E3A5F':'#f5f5f5',
-                          color:!(editModal.editAttrValues||{})[attr.name]?'#fff':'#555',cursor:'pointer',fontSize:13}}>
-                        None
-                      </span>
-                      {attr.options.map(opt => (
-                        <span key={opt} onClick={() => setEditModal(m => ({...m, editAttrValues:{...m.editAttrValues,[attr.name]:opt}}))}
-                          style={{padding:'4px 12px',borderRadius:20,border:'1.5px solid '+((editModal.editAttrValues||{})[attr.name]===opt?'#1E3A5F':'#ddd'),
-                            background:(editModal.editAttrValues||{})[attr.name]===opt?'#1E3A5F':'#f5f5f5',
-                            color:(editModal.editAttrValues||{})[attr.name]===opt?'#fff':'#333',cursor:'pointer',fontSize:13}}>
-                          {opt}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Fallback picker if no category attributes defined — same variant builder Add Product uses */}
-            {editAttrs.length === 0 && (
-              <div className="variants-section" style={{marginTop:'10px'}}>
-                <div className="modal-label">Variants <span style={{fontWeight:400,color:'#9ca3af',textTransform:'none',letterSpacing:0}}>(optional — Colour, Size, or add your own)</span></div>
-
-                {editModal.showColourPicker && (
-                  <div className="variant-block">
-                    <ChipGroup label="Colour" options={COLOR_PRESETS} selected={editModal.colours}
-                      onToggle={toggleEditColour}
-                      onSelectAll={() => setEditModal(m => ({...m, colours: [...COLOR_PRESETS]}))}
-                      onClear={() => setEditModal(m => ({...m, colours: [], colorPhotos: {}}))} />
-                    {editModal.colours.length > 1 && (() => {
-                      const others = editModal.colours.filter(c => c !== (editModal.colours.includes(editModal.color) ? editModal.color : editModal.colours[0]));
-                      const existingCount = others.filter(c => editModal.siblingByColour?.[c]).length;
-                      const newCount = others.length - existingCount;
-                      const parts = [];
-                      if (existingCount > 0) parts.push(`${existingCount} existing colour product${existingCount > 1 ? 's' : ''} will be updated`);
-                      if (newCount > 0) parts.push(`${newCount} new colour product${newCount > 1 ? 's' : ''} will be created`);
-                      return <p className="combo-info">On save: {parts.join(', ')}.</p>;
-                    })()}
-                    {editModal.colours.length > 0 && (
-                      <div className="colour-photo-row">
-                        <div className="modal-label" style={{marginTop:8}}>Photo per colour <span style={{fontWeight:400,color:'#9ca3af',textTransform:'none',letterSpacing:0}}>(optional — falls back to Product Images below if skipped)</span></div>
-                        <div className="colour-photo-tiles">
-                          {editModal.colours.map(c => (
-                            <label key={c} className="colour-photo-tile">
-                              {editModal.colorPhotos[c]?.preview ? (
-                                <img src={editModal.colorPhotos[c].preview} alt={c} />
-                              ) : (
-                                <span className="colour-photo-plus">＋</span>
-                              )}
-                              <input type="file" accept="image/*" style={{display:'none'}}
-                                onChange={e => { const f = e.target.files?.[0]; if (f) setEditColourPhoto(c, f); }} />
-                              <span className="colour-photo-label">
-                                {COLOR_CSS[c] && <span className="csf-swatch" style={{background: COLOR_CSS[c]}} />}
-                                {c}
-                              </span>
-                            </label>
-                          ))}
-                        </div>
-                        <div className="modal-label" style={{marginTop:12}}>Stock per colour</div>
-                        <div className="colour-stock-list">
-                          {editModal.colours.map(c => {
-                            const isPrimary = c === (editModal.colours.includes(editModal.color) ? editModal.color : editModal.colours[0]);
-                            const stockVal = isPrimary ? editModal.stockQty : (editModal.siblingStocks?.[c] ?? 0);
-                            return (
-                              <div key={c} className="colour-stock-item">
-                                {COLOR_CSS[c] && <span className="csf-swatch" style={{background: COLOR_CSS[c], flexShrink:0}} />}
-                                <span className="colour-stock-name">{c}</span>
-                                <input type="number" min="0" className="colour-stock-input"
-                                  value={stockVal}
-                                  onChange={e => {
-                                    if (isPrimary) {
-                                      setEditModal(m => ({...m, stockQty: e.target.value}));
-                                    } else {
-                                      setEditModal(m => ({...m, siblingStocks: {...(m.siblingStocks||{}), [c]: e.target.value}}));
-                                    }
-                                  }} />
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {(editModal.variants || []).map((v, idx) => (
-                  <div key={idx} className="variant-block">
-                    <div className="variant-block-head">
-                      <input className="variant-name-inp" placeholder="Variant name e.g. Material"
-                        value={v.name} onChange={e => updateEditVariantRow(idx, { name: e.target.value })} />
-                      <button type="button" className="variant-remove-btn" onClick={() => removeEditVariantRow(idx)}>✕</button>
-                    </div>
-                    {v.name.trim().toLowerCase() === 'size' ? (
-                      <ColorSizeInput label="" presets={SIZE_PRESETS}
-                        value={v.value} onChange={val => updateEditVariantRow(idx, { value: val })} />
-                    ) : (
-                      <input placeholder="Value" value={v.value} onChange={e => updateEditVariantRow(idx, { value: e.target.value })} />
-                    )}
-                    {v.name.trim().toLowerCase() !== 'size' && (
-                      <div className="variant-img-row">
-                        {v.imageSlot?.preview ? (
-                          <div className="variant-img-preview">
-                            <img src={v.imageSlot.preview} alt="variant" />
-                            <button type="button" className="variant-img-remove" onClick={() => removeEditVariantImage(idx)}>✕</button>
-                          </div>
-                        ) : (
-                          <label className="variant-img-upload">
-                            <span>＋ Variant Image</span>
-                            <input type="file" accept="image/*" style={{display:'none'}}
-                              onChange={e => { const f = e.target.files?.[0]; if (f) setEditVariantImage(idx, f); }} />
-                          </label>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-                <div className="variant-add-row">
-                  {!editModal.showColourPicker && (
-                    <button type="button" className="chip-action" onClick={() => setEditModal(m => ({...m, showColourPicker: true}))}>+ Colour</button>
-                  )}
-                  <button type="button" className="chip-action" onClick={() => addEditVariantRow('Size')}>+ Size</button>
-                  <button type="button" className="chip-action" onClick={() => addEditVariantRow('')}>+ Custom Variant</button>
-                </div>
-              </div>
-            )}
+            <VariantGroupsBuilder
+              groups={editModal.variantGroups || []}
+              setGroups={updater => setEditModal(m => ({ ...m, variantGroups: typeof updater === 'function' ? updater(m.variantGroups || []) : updater }))}
+              combinations={editModal.combinations || []}
+              setCombinations={updater => setEditModal(m => ({ ...m, combinations: typeof updater === 'function' ? updater(m.combinations || []) : updater }))}
+              baseSku={editModal.sku}
+              basePricing={{ purchasePrice: editModal.purchasePrice, sellingPrice: editModal.sellingPrice, mrp: editModal.mrp, stockQty: editModal.stockQty, active: editModal.showToWebsite }}
+              quickAdds={(() => {
+                const cAttrs = (tenantCategories.find(c => c.name === editModal.category)?.attributes) || [];
+                return [
+                  { label: 'Colour', name: 'Colour', suggestions: COLOR_PRESETS },
+                  ...(cAttrs.some(a => a.name.toLowerCase() === 'size') ? [] : [{ label: 'Size', name: 'Size', suggestions: SIZE_PRESETS }]),
+                  ...cAttrs.map(a => ({ label: a.name, name: a.name, suggestions: a.options })),
+                ];
+              })()}
+            />
 
             <label className="modal-label" style={{marginTop:'12px'}}>Description</label>
             <textarea className="edit-desc-textarea" rows={3}
@@ -8254,6 +8210,13 @@ function FestiveMandala() {
   );
 }
 
+// A product/variant not tracked for stock (trackStock===false) is sold without a limit — it
+// must never show as "Out of Stock" just because stockQty is 0/unset. Mirrors the same
+// distinction BillService/PublicShopController already apply server-side when decrementing.
+function isOutOfStock(p) {
+  return p.trackStock !== false && (p.stockQty ?? 0) <= 0;
+}
+
 function ShopApp() {
   const [products, setProducts]   = useState([]);
   const [cart, setCart]           = useState([]);
@@ -8302,7 +8265,10 @@ function ShopApp() {
   const [productsLoading, setProductsLoading] = useState(true);
 
   // ── Customer auth & wishlist ──────────────────────────────────────────────
-  const [customerToken, setCustomerToken] = useState(() => localStorage.getItem('sc_customer_token'));
+  // Keyed per-subdomain so a customer session from one shop is never read while
+  // viewing another (relevant on localhost, where all tenants share one origin).
+  const customerTokenKey = `sc_customer_token_${getSubdomain()}`;
+  const [customerToken, setCustomerToken] = useState(() => localStorage.getItem(customerTokenKey));
   const [customer, setCustomer] = useState(null);
   const [wishlistIds, setWishlistIds] = useState(new Set());
   const [showLoginModal, setShowLoginModal] = useState(false);
@@ -8336,7 +8302,7 @@ function ShopApp() {
     const auth = { headers: { Authorization: `Bearer ${customerToken}` } };
     axios.get(`${API}/customer/profile`, auth)
       .then(r => setCustomer(r.data))
-      .catch(() => { localStorage.removeItem('sc_customer_token'); setCustomerToken(null); });
+      .catch(() => { localStorage.removeItem(customerTokenKey); setCustomerToken(null); });
     axios.get(`${API}/customer/wishlist/ids`, auth)
       .then(r => setWishlistIds(new Set(r.data)))
       .catch(() => {});
@@ -8375,7 +8341,7 @@ function ShopApp() {
     try {
       const r = await axios.post(`${API}/public/customer-auth/verify-otp`, { phone: loginPhone, otp: loginOtp, subdomain: getSubdomain() });
       const token = r.data.token;
-      localStorage.setItem('sc_customer_token', token);
+      localStorage.setItem(customerTokenKey, token);
       setCustomerToken(token);
       setCustomer({ id: r.data.customerId, name: r.data.name, phone: r.data.phone });
       const auth = { headers: { Authorization: `Bearer ${token}` } };
@@ -8395,7 +8361,7 @@ function ShopApp() {
   };
 
   const handleCustomerLogout = () => {
-    localStorage.removeItem('sc_customer_token');
+    localStorage.removeItem(customerTokenKey);
     setCustomerToken(null); setCustomer(null); setWishlistIds(new Set()); setWishlistProducts([]);
     setShowAccountMenu(false);
     if (shopView === 'wishlist') setShopView('shop');
@@ -8436,6 +8402,11 @@ function ShopApp() {
 
   const addToCart = (p, selectedColor, selectedSize) => {
     const key = p.barcode + (selectedColor||'') + (selectedSize||'');
+    // Full generic attribute selection (e.g. {Pages:'172', Material:'Gold'}), in addition to
+    // the legacy selectedColor/selectedSize below which other display code (printed labels,
+    // order history before this existed) already reads.
+    let selectedAttrs = null;
+    if (p.variantAttrs) { try { selectedAttrs = JSON.parse(p.variantAttrs); } catch { selectedAttrs = null; } }
     setCart(prev => {
       const ex = prev.find(i => i.key === key);
       if (ex) return prev.map(i => i.key === key ? { ...i, qty: i.qty + 1 } : i);
@@ -8444,6 +8415,7 @@ function ShopApp() {
         imageUrl: p.imageUrl, qty: 1,
         selectedColor: selectedColor || p.color || '',
         selectedSize: selectedSize || p.size || '',
+        selectedAttrs,
       }];
     });
   };
@@ -8509,7 +8481,7 @@ function ShopApp() {
         pincode: orderForm.pincode,
         state: orderForm.state,
         country: orderForm.country,
-        items: cart.filter(i => !i.isCombo).map(i => ({ barcode: i.barcode, quantity: i.qty, selectedColor: i.selectedColor||null, selectedSize: i.selectedSize||null })),
+        items: cart.filter(i => !i.isCombo).map(i => ({ barcode: i.barcode, quantity: i.qty, selectedColor: i.selectedColor||null, selectedSize: i.selectedSize||null, selectedAttrs: i.selectedAttrs||null })),
         comboItems: cart.filter(i => i.isCombo).map(i => ({
           offerId: i.offerId,
           selectedBarcodes: i.selectedBarcodes,
@@ -8631,19 +8603,17 @@ function ShopApp() {
     for (const p of list) {
       if (seen.has(p.id)) continue;
       seen.add(p.id);
-      if (p.color) {
-        const siblings = list.filter(x => x.category === p.category && x.name === p.name && x.color);
-        if (siblings.length > 1) {
-          siblings.forEach(s => seen.add(s.id));
-          result.push([...siblings].sort((a, b) => {
-            // Prefer an in-stock sibling as the card's representative so the merged
-            // card isn't wrongly shown/disabled as sold-out when other colours aren't.
-            const aOos = (a.stockQty ?? 0) <= 0, bOos = (b.stockQty ?? 0) <= 0;
-            if (aOos !== bOos) return aOos ? 1 : -1;
-            return (a.color || '').localeCompare(b.color || '');
-          })[0]);
-          continue;
-        }
+      const siblings = list.filter(x => x.category === p.category && x.name === p.name);
+      if (siblings.length > 1) {
+        siblings.forEach(s => seen.add(s.id));
+        result.push([...siblings].sort((a, b) => {
+          // Prefer an in-stock sibling as the card's representative so the merged
+          // card isn't wrongly shown/disabled as sold-out when other variants aren't.
+          const aOos = (a.stockQty ?? 0) <= 0, bOos = (b.stockQty ?? 0) <= 0;
+          if (aOos !== bOos) return aOos ? 1 : -1;
+          return variantLabel(a).localeCompare(variantLabel(b));
+        })[0]);
+        continue;
       }
       result.push(p);
     }
@@ -9046,7 +9016,7 @@ function ShopApp() {
                 ? <img src={imgSrc(dpUrls[detailImgIdx])} alt={dp.name} />
                 : <div className="s2-detail-placeholder">💎</div>
               }
-              {dp.stockQty === 0 && <div className="s2-detail-soldout-badge">Sold Out</div>}
+              {isOutOfStock(dp) && <div className="s2-detail-soldout-badge">Sold Out</div>}
             </div>
             {dpUrls.length > 1 && (
               <div className="s2-detail-thumbs">
@@ -9079,11 +9049,11 @@ function ShopApp() {
                 <div className="s2-detail-color-chips">
                   {hasColorFamily ? colorFamily.map(variant => {
                     const c = variant.color;
-                    const isOos = variant.stockQty === 0;
+                    const isOos = isOutOfStock(variant) || variant.active === false;
                     return (
-                      <button key={variant.id}
+                      <button key={variant.id} disabled={isOos}
                         className={`s2-color-chip ${variant.id === dp.id ? 's2-color-chip-on' : ''} ${isOos ? 's2-color-chip-oos' : ''}`}
-                        onClick={() => { setDetailProduct(variant); setDetailQty(1); setDetailImgIdx(0); setDetailColor(c); }}>
+                        onClick={() => { if (!isOos) { setDetailProduct(variant); setDetailQty(1); setDetailImgIdx(0); setDetailColor(c); } }}>
                         <span className="s2-color-dot"
                           style={{background: COLOR_CSS[c] || '#ccc', border: c === 'White' ? '1px solid #ddd' : 'none'}} />
                         {c}
@@ -9109,11 +9079,12 @@ function ShopApp() {
                 <div className="s2-detail-size-chips">
                   {sizeFamily.map(({ size: s, product: sibP }) => {
                     const isSelected = detailSize === s;
-                    const isOos = sibP.stockQty === 0;
+                    const isOos = isOutOfStock(sibP) || sibP.active === false;
                     return (
-                      <button key={s}
+                      <button key={s} disabled={isOos}
                         className={`s2-size-chip ${isSelected ? 's2-size-chip-on' : ''} ${isOos ? 's2-size-chip-oos' : ''}`}
                         onClick={() => {
+                          if (isOos) return;
                           if (sibP.id !== dp.id) {
                             setDetailProduct(sibP);
                             setDetailQty(1);
@@ -9130,6 +9101,49 @@ function ShopApp() {
               </div>
             )}
 
+            {/* Generic variant attributes beyond Colour/Size — Pages, Material, Weight,
+                Storage, or any business-specific attribute. Same family (category+name,
+                since the public API doesn't expose sku) and same live-swap mechanism as
+                Colour/Size above: clicking a value swaps detailProduct to that sibling row,
+                so price/MRP/discount/SKU-for-display/image/stock update together. */}
+            {(() => {
+              const family = products.filter(p => p.category === dp.category && p.name === dp.name);
+              const parseAttrs = (p) => { try { return p.variantAttrs ? JSON.parse(p.variantAttrs) : {}; } catch { return {}; } };
+              const reserved = new Set(['colour', 'color', 'size']);
+              const attrNames = [...new Set(family.flatMap(p => Object.keys(parseAttrs(p)).filter(k => !reserved.has(k.trim().toLowerCase()))))];
+              if (attrNames.length === 0) return null;
+              return attrNames.map(attrName => {
+                const valueToProduct = {};
+                family.forEach(p => {
+                  const attrs = parseAttrs(p);
+                  const val = attrs[attrName];
+                  if (val && !(val in valueToProduct)) valueToProduct[val] = p;
+                });
+                const values = Object.keys(valueToProduct);
+                if (values.length === 0) return null;
+                return (
+                  <div className="s2-detail-attr-block" key={attrName}>
+                    <div className="s2-attr-lbl">{attrName}</div>
+                    <div className="s2-detail-size-chips">
+                      {values.map(val => {
+                        const variant = valueToProduct[val];
+                        const isSelected = variant.id === dp.id;
+                        const isOos = isOutOfStock(variant) || variant.active === false;
+                        return (
+                          <button key={val} disabled={isOos}
+                            className={`s2-size-chip ${isSelected ? 's2-size-chip-on' : ''} ${isOos ? 's2-size-chip-oos' : ''}`}
+                            onClick={() => { if (!isOos && variant.id !== dp.id) { setDetailProduct(variant); setDetailQty(1); setDetailImgIdx(0); } }}>
+                            {val}
+                            {isOos && <span style={{fontSize:'0.72em',marginLeft:3,opacity:0.65}}>(Out)</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+
             {dp.description && (
               <div className="s2-detail-desc">
                 <div className="s2-detail-desc-title">Description</div>
@@ -9137,7 +9151,7 @@ function ShopApp() {
               </div>
             )}
 
-            {dp.stockQty > 0 ? (
+            {!isOutOfStock(dp) ? (
               <>
                 <div className="s2-detail-qty-row">
                   <span className="s2-attr-lbl">Quantity</span>
@@ -9179,17 +9193,17 @@ function ShopApp() {
               {similar.map(p => {
                 const sUrls = imgUrls(p);
                 return (
-                  <div key={p.id} className={`s2-similar-card ${p.stockQty === 0 ? 's2-card-soldout' : ''}`}
+                  <div key={p.id} className={`s2-similar-card ${isOutOfStock(p) ? 's2-card-soldout' : ''}`}
                     onClick={() => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); }}>
                     <div className="s2-similar-img-wrap">
                       {sUrls.length > 0
                         ? <img src={imgSrc(sUrls[0])} alt={p.name} />
                         : <div className="s2-similar-placeholder">💎</div>
                       }
-                      {p.stockQty === 0 && <div className="s2-sold-ribbon">Sold Out</div>}
+                      {isOutOfStock(p) && <div className="s2-sold-ribbon">Sold Out</div>}
                     </div>
                     <div className="s2-similar-name">{p.name}</div>
-                    <div className={`s2-similar-price ${p.stockQty === 0 ? 's2-price-soldout' : ''}`}>₹{Number(p.sellingPrice).toFixed(2)}</div>
+                    <div className={`s2-similar-price ${isOutOfStock(p) ? 's2-price-soldout' : ''}`}>₹{Number(p.sellingPrice).toFixed(2)}</div>
                   </div>
                 );
               })}
@@ -9502,7 +9516,7 @@ function ShopApp() {
                         {urls.length > 0
                           ? <img src={imgSrc(urls[0])} alt={p.name} />
                           : <div className="s2-wl-card-placeholder">💎</div>}
-                        {p.stockQty === 0 && <div className="s2-sold-ribbon">Sold Out</div>}
+                        {isOutOfStock(p) && <div className="s2-sold-ribbon">Sold Out</div>}
                       </div>
                       <div className="s2-wl-card-body">
                         <div className="s2-wl-card-cat">{p.category}</div>
@@ -9512,7 +9526,7 @@ function ShopApp() {
                           {p.discountedPrice && <span className="s2-wl-card-orig">₹{Number(p.sellingPrice).toFixed(0)}</span>}
                         </div>
                         <div className="s2-wl-card-actions">
-                          {p.stockQty > 0 ? (
+                          {!isOutOfStock(p) ? (
                             <button className="s2-wl-atc-btn" onClick={() => { addToCart(p); setShowCart(true); }}>Add to Cart</button>
                           ) : (
                             <span className="s2-wl-oos">Out of Stock</span>
@@ -9682,15 +9696,19 @@ function ShopApp() {
                     // Cards that stand in for a colour family must let the customer pick a
                     // colour before adding — open the detail page's colour picker instead
                     // of silently adding whichever variant happens to represent the card.
-                    const hasColorSiblings = Boolean(p.color) && products.some(x => x.id !== p.id && x.category === p.category && x.name === p.name && x.color);
+                    // Any sibling — colour, size, or any other variant attribute — means the
+                    // customer must pick a specific combination before adding, so quick-add
+                    // opens the detail page's picker instead of silently adding whichever row
+                    // happens to represent the card.
+                    const hasColorSiblings = products.some(x => x.id !== p.id && x.category === p.category && x.name === p.name);
                     const openDetail = () => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); };
                     return (
-                    <div key={p.id} className={`s2-card ${p.stockQty === 0 ? 's2-card-soldout' : ''}`}
+                    <div key={p.id} className={`s2-card ${isOutOfStock(p) ? 's2-card-soldout' : ''}`}
                       onClick={openDetail}>
                       <div className="s2-card-img-wrap">
-                        {p.stockQty === 0 && <div className="s2-sold-ribbon">Sold Out</div>}
-                        {p.festiveOffer && p.stockQty > 0 && <div className="s2-new-badge" style={{background:'#dc2626'}}>🎉 Sale</div>}
-                        {!p.festiveOffer && isNew && p.stockQty > 0 && <div className="s2-new-badge">NEW</div>}
+                        {isOutOfStock(p) && <div className="s2-sold-ribbon">Sold Out</div>}
+                        {p.festiveOffer && !isOutOfStock(p) && <div className="s2-new-badge" style={{background:'#dc2626'}}>🎉 Sale</div>}
+                        {!p.festiveOffer && isNew && !isOutOfStock(p) && <div className="s2-new-badge">NEW</div>}
                         {p.featured && <div className="s2-fav-badge">❤</div>}
                         <button className={`s2-wl-btn ${wishlistIds.has(p.id) ? 's2-wl-btn-active' : ''}`}
                           title={wishlistIds.has(p.id) ? 'Remove from Wishlist' : 'Save to Wishlist'}
@@ -9703,8 +9721,8 @@ function ShopApp() {
                               onError={e => { e.currentTarget.style.display='none'; e.currentTarget.nextElementSibling.style.display='flex'; }} />
                           : null}
                         <div className="s2-card-placeholder" style={{display: urls.length > 0 ? 'none' : 'flex'}}><span>💎</span></div>
-                        {p.stockQty > 0
-                          ? <button className="s2-quick-add" onClick={e => { e.stopPropagation(); if (hasColorSiblings) openDetail(); else addToCart(p); }}>{hasColorSiblings ? 'Select Colour' : 'Add to Cart'}</button>
+                        {!isOutOfStock(p)
+                          ? <button className="s2-quick-add" onClick={e => { e.stopPropagation(); if (hasColorSiblings) openDetail(); else addToCart(p); }}>{hasColorSiblings ? 'Select Variant' : 'Add to Cart'}</button>
                           : <div className="s2-out-of-stock">Out of Stock</div>
                         }
                       </div>
@@ -9714,7 +9732,7 @@ function ShopApp() {
                         {p.description && <div className="s2-card-desc" style={{fontSize:11,color:'#6b7280',lineHeight:1.4,margin:'2px 0 4px',display:'-webkit-box',WebkitLineClamp:2,WebkitBoxOrient:'vertical',overflow:'hidden'}}>{p.description}</div>}
                         {variantLabel(p) && <div className="s2-card-meta">{variantLabel(p)}</div>}
                         <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                          <div className={`s2-card-price ${p.stockQty === 0 ? 's2-price-soldout' : ''}`}>
+                          <div className={`s2-card-price ${isOutOfStock(p) ? 's2-price-soldout' : ''}`}>
                             ₹{Number(p.discountedPrice ?? p.sellingPrice).toFixed(2)}
                           </div>
                           {p.discountedPrice != null ? (
@@ -10765,7 +10783,7 @@ function SuperAdminApp() {
 // Direct hash links (e.g. /#home, /#reports) always skip the landing so bookmarks
 // and shared links continue to work correctly.
 function TenantRoot() {
-  const isLoggedIn = !!localStorage.getItem('gosuas_token');
+  const isLoggedIn = !!getToken();
   const isLocalhost = isLoopbackHost(window.location.hostname);
   const hash = window.location.hash.replace(/^#\/?/, '');
   const hasDirectAdminLink = ADMIN_PAGES.includes(hash);
@@ -10785,7 +10803,7 @@ function TenantRoot() {
   // Welcome Back page to the landing page (URL stays "/").
   useEffect(() => {
     const onPop = (e) => {
-      if (!localStorage.getItem('gosuas_token') && !e.state?.scLogin) setGoToLogin(false);
+      if (!getToken() && !e.state?.scLogin) setGoToLogin(false);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);

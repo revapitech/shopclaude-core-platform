@@ -15,9 +15,13 @@ import java.util.UUID;
  * Intentionally omits internal/admin-only fields:
  *   purchasePrice  — sensitive (cost price must not be exposed publicly)
  *   tenantId       — internal routing detail
- *   lowStockAlertQty, hsnCode, gstRate, trackStock — admin-only
+ *   lowStockAlertQty, hsnCode, gstRate — admin-only
  *   depositAmount, rentAmount, rentalAvailable, productType — rental-specific
  *   colorPhotoUrl  — already included inside imageUrl csv; admin-only split
+ *
+ * trackStock IS exposed (read-only) so the storefront can tell a genuinely out-of-stock
+ * variant apart from one that simply isn't stock-tracked (see placeOrder in
+ * PublicShopController, which already applies the same distinction server-side).
  */
 @Getter
 public class PublicProductDTO {
@@ -41,6 +45,7 @@ public class PublicProductDTO {
     private final LocalDateTime createdAt;
     private final String  variantAttrs;
     private final String  variantImages;
+    private final Boolean trackStock;
 
     // Active discount fields — null when no discount is currently active.
     private final BigDecimal discountedPrice; // effective price to pay (null = no discount)
@@ -66,6 +71,7 @@ public class PublicProductDTO {
         this.createdAt    = p.getCreatedAt();
         this.variantAttrs = p.getVariantAttrs();
         this.variantImages = p.getVariantImages();
+        this.trackStock   = p.getTrackStock();
 
         // Compute active discount in IST (user-facing times are entered in IST)
         BigDecimal dp = null;

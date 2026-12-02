@@ -4,7 +4,9 @@ import com.gosuas.core.config.TenantContext;
 import com.gosuas.core.dto.ProductRequest;
 import com.gosuas.core.entity.Product;
 import com.gosuas.core.entity.Tenant;
+import com.gosuas.core.repository.BillItemRepository;
 import com.gosuas.core.repository.ProductRepository;
+import com.gosuas.core.repository.ShopOrderItemRepository;
 import com.gosuas.core.repository.TenantRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -16,6 +18,8 @@ import java.util.UUID;
 public class ProductService {
     private final ProductRepository productRepository;
     private final TenantRepository tenantRepository;
+    private final BillItemRepository billItemRepository;
+    private final ShopOrderItemRepository shopOrderItemRepository;
 
     // Pasted spreadsheet values commonly carry a leading/trailing tab or space, which then
     // breaks exact SKU/barcode lookups (e.g. "\tHYD-MOU-002-BLA" never matches "HYD-MOU-002").
@@ -187,12 +191,27 @@ public class ProductService {
         return base + check;
     }
 
-    public void delete(UUID productId) {
+    /**
+     * Deletes a product/variant — unless it already appears in a historical bill or order,
+     * in which case it is deactivated instead. Hard-deleting a sold variant would either break
+     * the BillItem->Product foreign key or silently orphan the order's record of what was sold;
+     * historical invoices/orders must stay intact and reproducible.
+     */
+    /** @return true if the product was deactivated instead of deleted (it has order history) */
+    public boolean delete(UUID productId) {
         UUID tenantId = TenantContext.getTenantId();
         Product product = productRepository.findById(productId)
                 .filter(p -> tenantId.equals(p.getTenantId()))
                 .orElseThrow(() -> new RuntimeException("Product not found"));
-        productRepository.delete(product);
+        boolean hasHistory = billItemRepository.existsByProduct_Id(productId)
+                || shopOrderItemRepository.existsByProductId(productId);
+        if (hasHistory) {
+            product.setActive(false);
+            productRepository.save(product);
+        } else {
+            productRepository.delete(product);
+        }
+        return hasHistory;
     }
 
     public Product updateStock(UUID productId, Integer qty) {
