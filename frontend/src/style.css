@@ -37,7 +37,12 @@
   --gold-l:        #FDF6EC;
 }
 
-body { font-family: Arial, sans-serif; background: var(--admin-bg); margin: 0; }
+/* Defensive backstop: nothing in the app should ever need to scroll sideways — if a
+   component miscalculates its width this clips it instead of letting the whole page
+   scroll horizontally. Real fixes still belong on the offending component; this just
+   guarantees the symptom (page-level horizontal scroll) can't happen. */
+html { overflow-x: hidden; }
+body { font-family: Arial, sans-serif; background: var(--admin-bg); margin: 0; max-width: 100%; overflow-x: hidden; }
 
 /* ── App layout ── */
 .app-layout { display: flex; min-height: 100vh; }
@@ -524,7 +529,9 @@ img { width: 140px; height: 44px; object-fit: contain; }
 
 @media (max-width: 380px) {
   .s2-header-inner { gap: 6px; padding: 10px 10px; }
-  .s2-hamburger { width: 32px; height: 32px; }
+  /* Keep the hamburger at a tappable size even on the narrowest phones — only its
+     visual footprint shrinks slightly via padding on .s2-header-inner above. */
+  .s2-hamburger { width: 36px; height: 36px; }
   .s2-logo { width: 34px; height: 34px; }
   .s2-brand { gap: 6px; }
   .s2-brand-text { max-width: 26vw; }
@@ -1184,6 +1191,10 @@ img { width: 140px; height: 44px; object-fit: contain; }
 }
 @media (max-width: 700px) {
   .s2-detail-wrap { grid-template-columns: 1fr; gap: 24px; padding: 16px; }
+  /* Comfortable touch targets on mobile — desktop sizing is untouched. */
+  .s2-detail-qty button { width: 44px; height: 44px; }
+  .s2-color-chip { padding: 10px 16px; min-height: 40px; }
+  .s2-size-chip { padding: 10px 18px; min-height: 40px; }
 }
 
 /* Gallery */
@@ -1580,20 +1591,14 @@ img { width: 140px; height: 44px; object-fit: contain; }
   .edit-img-slots { gap: 8px; }
   .edit-img-slot { width: 88px; height: 88px; }
 
-  /* ── Public shop header ── */
-  .s2-header-inner { padding: 10px 14px; gap: 10px; flex-wrap: nowrap; }
-  .s2-brand-name { font-size: 16px; letter-spacing: 2px; }
+  /* Header sizing for this width is already set once, in the dedicated
+     @media (max-width: 767px) block above — intentionally not re-declared here to
+     avoid two mobile media queries silently fighting over the same header rules. */
   .s2-brand-tag { font-size: 8px; }
-  .s2-logo { width: 42px; height: 42px; }
-  .s2-nav { gap: 0; padding: 0 4px; }
-  .s2-nav-link { padding: 6px 8px; font-size: 11px; letter-spacing: 0.5px; }
-  .s2-header-actions { gap: 4px; }
-  .s2-icon-btn { font-size: 16px; padding: 6px; }
-  .s2-cart-icon-btn { padding: 7px 10px; font-size: 14px; }
-  .s2-search-bar { padding: 6px 14px; }
 
   /* ── Hero ── */
-  .s2-hero { height: 280px; }
+  /* height is set below, after the unconditional .s2-hero rule, so it isn't silently
+     overridden by it (both apply at this width; later source order wins). */
   .s2-hero-title { font-size: clamp(28px, 8vw, 48px); }
   .s2-hero-btn { padding: 11px 28px; font-size: 12px; }
 
@@ -1629,8 +1634,8 @@ img { width: 140px; height: 44px; object-fit: contain; }
 
 /* ── Small phones: 480px ── */
 @media (max-width: 480px) {
-  /* Grid → single column on tiny screens */
-  .s2-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  /* Grid → single column on tiny screens (was wrongly left at 2 columns) */
+  .s2-grid { grid-template-columns: 1fr; gap: 10px; }
 
   /* Stat cards single column */
   .rpt-stats-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -1847,6 +1852,8 @@ img { width: 140px; height: 44px; object-fit: contain; }
 }
 @media (max-width: 1100px) { .dash-stats { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 540px)  { .dash-stats { grid-template-columns: 1fr 1fr; gap: 10px; } }
+/* Small mobile: a 2-up KPI tile is too cramped to stay readable — go full-width. */
+@media (max-width: 380px)  { .dash-stats { grid-template-columns: 1fr; gap: 10px; } }
 
 .dash-stat-tile {
   background: var(--card-bg); border-radius: 14px;
@@ -2631,6 +2638,13 @@ section {
 .s2-hero-tag  { animation: s2-hero-enter .9s .2s ease-out both; }
 .s2-hero-btn  { animation: s2-hero-enter .9s .35s ease-out both; }
 
+/* Hero height by breakpoint — kept as ONE consolidated, monotonically-decreasing set,
+   placed after the unconditional base .s2-hero rule above so these reliably win (an
+   earlier @media override elsewhere in the cascade was being silently undone by this
+   base rule since it comes later in source order with equal specificity). */
+@media (max-width: 768px) { .s2-hero { height: 360px; } }
+@media (max-width: 480px) { .s2-hero { height: 260px; } }
+
 /* ── 5. Product cards — staggered entrance ── */
 .s2-grid .s2-card { animation: card-appear .45s ease-out both; }
 .s2-grid .s2-card:nth-child(1)  { animation-delay: .04s; }
@@ -2675,7 +2689,6 @@ section {
 
 /* ── Mobile refinements ── */
 @media (max-width: 640px) {
-  .s2-hero { height: 380px; }
   .s2-hero-overlay { padding: 0 16px; }
   .s2-offers-festive-wrap { padding: 36px 0 44px; }
   .s2-offer-poster { height: 150px; }
@@ -3722,21 +3735,13 @@ th {
 .plan-card-monthly, .plan-card-yearly { border-radius: 16px !important; }
 
 /* ── 27. Mobile sidebar: smooth off-canvas ── */
+/* .hamburger-btn sizing/visibility is set once, in rule #50 below — this block used to
+   redeclare it with display:none (dead code, silently overridden by #50 anyway since
+   it comes later in the file; removed to avoid two @media(max-width:768px) blocks
+   fighting over the same selector). */
 @media (max-width: 768px) {
   .sidebar { width: 230px; min-width: 230px; }
   .top-header { gap: 8px; }
-  .hamburger-btn {
-    width: 36px; height: 36px; padding: 0;
-    display: none;
-    border-radius: 10px;
-    border: 1.5px solid var(--border);
-    color: var(--text-muted);
-    background: #fff;
-    font-size: 18px;
-    align-items: center;
-    justify-content: center;
-  }
-  .hamburger-btn:hover { background: var(--burgundy-l); border-color: var(--burgundy); color: var(--burgundy); }
 }
 
 /* ── 28. Offer cards: modern ── */
@@ -3883,8 +3888,8 @@ th {
 /* ── 50. Mobile: hamburger button clean ── */
 @media (max-width: 768px) {
   .hamburger-btn {
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
     padding: 0;
     font-size: 20px;
     display: flex;

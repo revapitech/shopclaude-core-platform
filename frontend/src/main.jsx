@@ -4476,7 +4476,8 @@ function App() {
                       Estimated Operating Result = Net Sales Revenue − Recorded Expenses.
                       Cost of goods sold (inventory cost) and taxes are <em>not</em> included — consult your accountant for final profitability.
                     </p>
-                    <table style={{width:'100%',borderCollapse:'collapse',fontSize:13}}>
+                    <div className="table-scroll-wrap">
+                    <table style={{width:'100%',borderCollapse:'collapse',fontSize:13,minWidth:420}}>
                       <tbody>
                         {[
                           { label:'Gross Sales',              value: inr(plGross),    note:'POS (pre-discount) + Online + Shopify (incl. refunded)', color:'#1f2937' },
@@ -4510,6 +4511,7 @@ function App() {
                         </tr>
                       </tbody>
                     </table>
+                    </div>
                   </div>
                 </div>
               );
