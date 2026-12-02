@@ -3018,6 +3018,18 @@ function App() {
     });
   };
 
+  // The top "Stock Quantity" banner and this product's own entry in editModal.combinations
+  // (matched by ownComboKey) are two separate state copies of the same value. performEditSave
+  // reads the combinations[] copy whenever the product has any variant combination, so an edit
+  // made only through this banner (the sole stock input in colour-only mode) was silently
+  // discarded at save time. Keep both copies in sync at the source instead of guessing at save
+  // time which one the user actually meant.
+  const applyEditStockQty = (m, value) => ({
+    ...m,
+    stockQty: value,
+    combinations: (m.combinations || []).map(c => c.key === m.ownComboKey ? { ...c, stockQty: value } : c),
+  });
+
   // Removing a value that an existing sibling combination depended on never deleted that
   // product before (colour-only, pre-existing) — it just stayed out of the save, so reopening
   // Edit kept rediscovering it. Deleting it is real data loss (its own stock/barcode), so
@@ -7885,10 +7897,10 @@ function App() {
             <div className="edit-restock-banner" style={{marginTop:'10px', opacity: editModal.trackStock === false ? 0.4 : 1, pointerEvents: editModal.trackStock === false ? 'none' : 'auto'}}>
               <span className="edit-restock-label">Stock Quantity</span>
               <div className="edit-restock-controls">
-                <button type="button" className="qty-btn" onClick={() => setEditModal(m => ({...m, stockQty: Math.max(0, Number(m.stockQty) - 1)}))}>−</button>
+                <button type="button" className="qty-btn" onClick={() => setEditModal(m => applyEditStockQty(m, Math.max(0, Number(m.stockQty) - 1)))}>−</button>
                 <input type="number" min="0" className="edit-stock-input" value={editModal.stockQty}
-                  onChange={e => setEditModal(m => ({...m, stockQty: e.target.value}))} />
-                <button type="button" className="qty-btn" onClick={() => setEditModal(m => ({...m, stockQty: Number(m.stockQty) + 1}))}>+</button>
+                  onChange={e => setEditModal(m => applyEditStockQty(m, e.target.value))} />
+                <button type="button" className="qty-btn" onClick={() => setEditModal(m => applyEditStockQty(m, Number(m.stockQty) + 1))}>+</button>
               </div>
             </div>
             <label style={{display:'flex',alignItems:'center',gap:8,fontSize:13,color:'#64748B',cursor:'pointer',userSelect:'none',marginTop:4}}>
