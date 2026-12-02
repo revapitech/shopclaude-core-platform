@@ -61,7 +61,11 @@ public class ShopOrder {
     private LocalDateTime cancelledAt;
 
     // Idempotency guard so a retried/duplicate cancel request never restores stock twice.
-    @Column(name = "stock_restored")
+    // columnDefinition gives a DB-level default for any BRAND NEW environment/table — it does
+    // NOT retroactively change an already-existing column (ddl-auto:update only adds missing
+    // columns/tables, it doesn't alter existing ones), so an environment that already had this
+    // column added as nullable still needs the one-time backfill — see LegacyDataRepair.
+    @Column(name = "stock_restored", nullable = false, columnDefinition = "boolean default false")
     private boolean stockRestored;
 
     // ── Refund (set only for prepaid orders that were cancelled) ────────────────
