@@ -57,6 +57,12 @@ jwt:
   secret: ${JWT_SECRET}
   expiration-ms: ${JWT_EXPIRY_MS:86400000}
 
+# Customer OTP login (storefront). Without this, SmsService logs the OTP instead of
+# texting it -- supplied via the EnvironmentFile above, as FAST2SMS_API_KEY.
+fast2sms:
+  api:
+    key: ${FAST2SMS_API_KEY:}
+
 gosuas:
   init:
     create-seed-tenant: ${SEED_GOSUAS_TENANT:false}
