@@ -25,4 +25,14 @@ public interface ShopOrderRepository extends JpaRepository<ShopOrder, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM ShopOrder o WHERE o.id = :id")
     Optional<ShopOrder> findByIdForUpdate(@Param("id") UUID id);
+
+    // "My Orders": orders linked to the logged-in customer directly, PLUS legacy/guest
+    // orders (placed before login, or without logging in) that match their own phone —
+    // never a client-supplied phone, so ownership can't be spoofed by the caller.
+    @Query("SELECT o FROM ShopOrder o WHERE o.tenantId = :tenantId " +
+           "AND (o.customerId = :customerId OR (o.customerId IS NULL AND o.customerPhone = :phone)) " +
+           "ORDER BY o.createdAt DESC")
+    List<ShopOrder> findForCustomer(@Param("tenantId") UUID tenantId,
+                                     @Param("customerId") UUID customerId,
+                                     @Param("phone") String phone);
 }

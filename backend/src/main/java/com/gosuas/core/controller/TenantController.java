@@ -245,6 +245,8 @@ public class TenantController {
                 tenant.setGstRegistered("true".equalsIgnoreCase(body.get("gstRegistered")));
             if (body.containsKey("supplyType") && ("INTRA".equalsIgnoreCase(body.get("supplyType")) || "INTER".equalsIgnoreCase(body.get("supplyType"))))
                 tenant.setSupplyType(body.get("supplyType").toUpperCase());
+            if (body.containsKey("allowConfirmedOrderCancellation"))
+                tenant.setAllowConfirmedOrderCancellation("true".equalsIgnoreCase(body.get("allowConfirmedOrderCancellation")));
             return ResponseEntity.ok(tenantRepository.save(tenant));
         }).orElse(ResponseEntity.notFound().build());
     }
