@@ -41,6 +41,7 @@ public class ShopOrderCancellationService {
     private final ShopOrderRepository shopOrderRepository;
     private final ProductRepository productRepository;
     private final TenantRepository tenantRepository;
+    private final OrderNotificationService orderNotificationService;
 
     private static final Set<String> CANCELLABLE_BASE_STATUSES = Set.of("PENDING", "CONFIRMED");
 
@@ -99,7 +100,17 @@ public class ShopOrderCancellationService {
         order.setCancelledByUserId(actorUserId);
         order.setCancelledAt(LocalDateTime.now());
 
-        return shopOrderRepository.save(order);
+        ShopOrder saved = shopOrderRepository.save(order);
+
+        // Notify the vendor only for customer-initiated cancellations — an admin who cancels
+        // an order already sees it happen live in their own UI, so notifying them of their
+        // own action would just be noise. Runs inside this same transaction so the
+        // notification commits/rolls back atomically with the cancellation itself.
+        if ("CUSTOMER".equals(actorRole)) {
+            orderNotificationService.notifyOrderCancelled(saved);
+        }
+
+        return saved;
     }
 
     /**

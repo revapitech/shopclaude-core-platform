@@ -100,6 +100,25 @@ axios.interceptors.response.use(
 // Shop admin pages that can be opened directly via the URL hash (/#returns etc.)
 const ADMIN_PAGES = ['home', 'reports', 'customers', 'orders', 'rental', 'alerts', 'plan', 'returns', 'damage', 'expenses', 'print-labels', 'pdf-store', 'offers'];
 
+// Order cancellation reason codes -> the exact same labels already shown in the cancel-order
+// reason dropdowns, so a cancelled order reads the same way everywhere it's displayed
+// (vendor "All Orders" list, customer "My Orders"). Any reason code not in this map (future
+// addition, or legacy data) still renders readably via the fallback below instead of raw
+// SCREAMING_SNAKE_CASE.
+const CANCEL_REASON_LABELS = {
+  CHANGE_OF_MIND: 'Change of Mind',
+  ORDERED_BY_MISTAKE: 'Ordered by Mistake',
+  FOUND_BETTER_PRICE: 'Found a Better Price',
+  DELIVERY_DELAYED: 'Delivery Taking Too Long',
+  ITEM_NOT_NEEDED: 'Item No Longer Needed',
+  OTHER: 'Other',
+};
+function formatCancelReason(reason) {
+  if (!reason) return '—';
+  if (CANCEL_REASON_LABELS[reason]) return CANCEL_REASON_LABELS[reason];
+  return reason.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+}
+
 const FIELD_LABELS = {
   name: 'Product Name',
   sku: 'SKU Code',
@@ -2029,6 +2048,9 @@ function App() {
   const [bills, setBills] = useState([]);
   const [billsLoading, setBillsLoading] = useState(true);
   const [showNotif, setShowNotif] = useState(false);
+  const [showOrderNotif, setShowOrderNotif] = useState(false);
+  const [orderNotifications, setOrderNotifications] = useState([]);
+  const [unreadOrderNotifCount, setUnreadOrderNotifCount] = useState(0);
   const [customers, setCustomers] = useState([]);
   const [custViewId, setCustViewId]         = useState(null);
   const [custViewData, setCustViewData]     = useState(null);
@@ -2460,6 +2482,45 @@ function App() {
   useEffect(() => {
     if (isLoggedIn) { loadProducts(); loadTenantInfo(); loadTenantCategories(); loadDigitalProducts(); loadExpenseSummary(); loadBills(); }
   }, [isLoggedIn]);
+
+  // Vendor order-cancellation notifications — polled (not pushed) since there's no
+  // websocket/SSE infra in this app; this is the "appropriate real-time update mechanism"
+  // for an admin dashboard that's otherwise entirely request/response. Runs regardless of
+  // which page is open so the bell count is accurate everywhere, not just on the Orders tab.
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    const loadNotifications = () => {
+      axios.get(`${API}/admin/notifications`).then(r => setOrderNotifications(r.data)).catch(() => {});
+      axios.get(`${API}/admin/notifications/unread-count`).then(r => setUnreadOrderNotifCount(r.data.count)).catch(() => {});
+    };
+    loadNotifications();
+    const t = setInterval(loadNotifications, 20000);
+    return () => clearInterval(t);
+  }, [isLoggedIn]);
+
+  // Keep the Orders tab's list (and its pending/confirmed/cancelled counts, derived from it)
+  // in sync with cancellations placed from the storefront while the vendor is already sitting
+  // on this page — without this, they'd only see the change on their next navigation away
+  // and back, which is the actual "vendor doesn't see the cancellation" symptom.
+  useEffect(() => {
+    if (!isLoggedIn || activePage !== 'orders') return;
+    const t = setInterval(() => {
+      axios.get(`${API}/admin/orders`).then(r => setOrders(r.data)).catch(() => {});
+    }, 20000);
+    return () => clearInterval(t);
+  }, [isLoggedIn, activePage]);
+
+  const openOrderFromNotification = (n) => {
+    axios.post(`${API}/admin/notifications/${n.id}/read`).catch(() => {});
+    setOrderNotifications(prev => prev.map(x => x.id === n.id ? { ...x, read: true } : x));
+    setUnreadOrderNotifCount(c => Math.max(0, n.read ? c : c - 1));
+    setShowOrderNotif(false);
+    setActivePage('orders');
+    setOrderStatusFilter('CANCELLED');
+    setOrderSearch(n.orderNo || '');
+    setExpandedOrder(n.orderId);
+    refreshOrders();
+  };
 
   useEffect(() => {
     if (tenantInfo?.plan) setImageSlots(makeEmptyImageSlots(maxPhotosForPlan(tenantInfo.plan)));
@@ -3361,7 +3422,7 @@ function App() {
   const avgBill       = totalBills > 0 ? totalRevenue / totalBills : 0;
 
   return (
-    <div className={`app-layout${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`} onClick={() => { showNotif && setShowNotif(false); invMenuOpen && setInvMenuOpen(null); }}>
+    <div className={`app-layout${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`} onClick={() => { showNotif && setShowNotif(false); showOrderNotif && setShowOrderNotif(false); invMenuOpen && setInvMenuOpen(null); }}>
 
       {/* Mobile sidebar overlay */}
       {sidebarOpen && <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />}
@@ -3542,6 +3603,28 @@ function App() {
                       </div>
                     ))}
                   </>}
+                </div>
+              )}
+            </div>
+            <div className="notif-wrap">
+              <button className="notif-btn" onClick={() => setShowOrderNotif(s => !s)} title="Order updates">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 16l5 5"/><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg>
+                {unreadOrderNotifCount > 0 && (
+                  <span className="notif-badge badge-critical">{unreadOrderNotifCount}</span>
+                )}
+              </button>
+              {showOrderNotif && (
+                <div className="notif-dropdown">
+                  <div className="notif-hdr">Order Updates</div>
+                  {orderNotifications.length === 0 && <div className="notif-empty">No order cancellations yet</div>}
+                  {orderNotifications.map(n => (
+                    <div key={n.id} className="notif-row" style={{display:'block',cursor:'pointer',padding:'9px 14px',background: n.read ? 'transparent' : '#FFF7ED'}}
+                      onClick={() => openOrderFromNotification(n)}>
+                      <div style={{fontWeight:700,color:'#1f2937'}}>Order {n.orderNo} cancelled</div>
+                      <div style={{color:'#6B7280',marginTop:2}}>{formatCancelReason(n.cancellationReason)} · ₹{Number(n.amount||0).toLocaleString('en-IN',{maximumFractionDigits:2})}</div>
+                      <div style={{color:'#9CA3AF',fontSize:11,marginTop:2}}>{n.createdAt ? new Date(n.createdAt).toLocaleString('en-IN') : ''}</div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -5574,7 +5657,7 @@ function App() {
                                   <div style={{ minWidth:200 }}>
                                     <div style={{ fontSize:11, fontWeight:700, color:'#C2410C', letterSpacing:0.5, marginBottom:6 }}>CANCELLATION</div>
                                     <div style={{ fontSize:13, color:'#1f2937', lineHeight:1.8 }}>
-                                      <div><span style={{color:'#6B7280',fontSize:11}}>Reason:</span> {o.cancellationReason || '—'}</div>
+                                      <div><span style={{color:'#6B7280',fontSize:11}}>Reason:</span> {formatCancelReason(o.cancellationReason)}</div>
                                       {o.cancellationRemarks && <div><span style={{color:'#6B7280',fontSize:11}}>Remarks:</span> {o.cancellationRemarks}</div>}
                                       <div><span style={{color:'#6B7280',fontSize:11}}>Cancelled by:</span> {o.cancelledByRole || '—'}</div>
                                       <div><span style={{color:'#6B7280',fontSize:11}}>Cancelled at:</span> {o.cancelledAt ? new Date(o.cancelledAt).toLocaleString('en-IN') : '—'}</div>
@@ -9648,7 +9731,7 @@ function ShopApp() {
         )}
         {order.status === 'CANCELLED' && (
           <div className="s2-track-cancel-info">
-            <div><b>Reason:</b> {order.cancellationReason || '—'}</div>
+            <div><b>Reason:</b> {formatCancelReason(order.cancellationReason)}</div>
             {order.cancellationRemarks && <div><b>Remarks:</b> {order.cancellationRemarks}</div>}
             {order.cancelledAt && <div><b>Cancelled on:</b> {new Date(order.cancelledAt).toLocaleString('en-IN')}</div>}
             {order.refundStatus && (
