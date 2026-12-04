@@ -64,16 +64,33 @@ jwt:
   secret: ${JWT_SECRET:change-me-before-deploying}
   expiration-ms: ${JWT_EXPIRY_MS:86400000}
 
-# Customer OTP login (storefront phone+OTP, see SmsService / CustomerAuthService).
-# FAST2SMS_API_KEY is read directly from the environment via Spring's relaxed binding
-# (FAST2SMS_API_KEY -> fast2sms.api.key) -- it does not need its own key here, but is
-# listed for discoverability. Without it, SmsService falls back to logging the OTP at
-# WARN level instead of sending a real SMS -- fine for local dev, but means no OTP ever
-# reaches a real phone on any environment where this isn't set (check the deployed
-# EnvironmentFile / CI secrets, not just this file, when customers report missing OTPs).
-fast2sms:
-  api:
-    key: ${FAST2SMS_API_KEY:}
+# Customer OTP login (storefront phone+OTP, see WhatsAppService / CustomerAuthService).
+# OTPs are delivered over WhatsApp via the official Meta WhatsApp Business Cloud API --
+# https://developers.facebook.com/docs/whatsapp/cloud-api. Create an Authentication template
+# (with a body placeholder for the code and a Copy Code button) in Meta Business Manager and
+# wait for approval before setting WHATSAPP_OTP_TEMPLATE_NAME.
+#
+# Without WHATSAPP_ACCESS_TOKEN/WHATSAPP_PHONE_NUMBER_ID set, OTPs are logged at WARN level
+# instead of sent -- fine for local dev, but WhatsAppService refuses to fall back like this
+# whenever the active profile is "prod" or "shopclaude", so a missing credential in production
+# fails loudly instead of silently "succeeding". Never commit real values for these -- set them
+# via the deployed EnvironmentFile / CI secrets, not this file.
+whatsapp:
+  access-token: ${WHATSAPP_ACCESS_TOKEN:}
+  phone-number-id: ${WHATSAPP_PHONE_NUMBER_ID:}
+  business-account-id: ${WHATSAPP_BUSINESS_ACCOUNT_ID:}
+  api-version: ${WHATSAPP_API_VERSION:v21.0}
+  otp-template-name: ${WHATSAPP_OTP_TEMPLATE_NAME:otp_login}
+  template-language: ${WHATSAPP_TEMPLATE_LANGUAGE:en_US}
+  default-country-code: ${WHATSAPP_DEFAULT_COUNTRY_CODE:91}
+  dev-fallback-enabled: ${WHATSAPP_DEV_FALLBACK:true}
+
+# Keyed-hash secret for stored OTPs (HMAC-SHA256) -- keeping this distinct from jwt.secret
+# means a leaked JWT secret alone doesn't also let someone recompute valid OTP hashes.
+# Falls back to jwt.secret if unset so this isn't a hard requirement, but set a dedicated
+# OTP_HASH_SECRET in production.
+otp:
+  hash-secret: ${OTP_HASH_SECRET:${JWT_SECRET:change-me-before-deploying}}
 
 gosuas:
   init:

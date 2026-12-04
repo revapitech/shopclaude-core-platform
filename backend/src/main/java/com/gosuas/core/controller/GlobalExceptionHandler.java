@@ -24,6 +24,15 @@ public class GlobalExceptionHandler {
                 .body(Map.of("error", msg));
     }
 
+    // Used for rate-limit style rejections (e.g. OTP resend cooldown) — a client error
+    // that should prompt a retry-after-wait, not the generic 500 a bare RuntimeException gets.
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<Map<String, String>> handleIllegalState(IllegalStateException ex) {
+        String msg = ex.getMessage() != null ? ex.getMessage() : "Please try again shortly.";
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(Map.of("error", msg));
+    }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, String>> handleDataIntegrity(DataIntegrityViolationException ex) {
         String detail = ex.getMostSpecificCause().getMessage();
