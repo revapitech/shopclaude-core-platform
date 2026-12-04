@@ -8477,6 +8477,8 @@ function ShopApp() {
   const [loginOtp, setLoginOtp] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [loginOtpJustSent, setLoginOtpJustSent] = useState(false);
+  const [loginDevOtp, setLoginDevOtp] = useState('');
   const [otpCountdown, setOtpCountdown] = useState(0);
   const [pendingWishlistId, setPendingWishlistId] = useState(null);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
@@ -8575,17 +8577,30 @@ function ShopApp() {
   const customerAuthHeaders = () => ({ headers: { Authorization: `Bearer ${customerToken}` } });
 
   const handleSendOtp = async () => {
+    if (loginLoading) return; // guard against double-submit (rapid Enter presses, etc.)
     if (!/^\d{10}$/.test(loginPhone)) { setLoginError('Enter a valid 10-digit number.'); return; }
-    setLoginLoading(true); setLoginError('');
+    setLoginLoading(true); setLoginError(''); setLoginOtpJustSent(false); setLoginDevOtp('');
     try {
       await axios.post(`${API}/public/customer-auth/send-otp`, { phone: loginPhone, subdomain: getSubdomain() });
       setLoginStep('otp'); setOtpCountdown(60);
+      setLoginOtpJustSent(true);
+      setTimeout(() => setLoginOtpJustSent(false), 4000);
+      // Local-only testing aid: when WhatsApp isn't actually configured (dev-fallback mode),
+      // the backend logs the OTP instead of sending it. On localhost we fetch and auto-fill
+      // that same value so the flow can be exercised without digging through backend logs.
+      // This 404s (and is silently ignored) once real WhatsApp credentials are set, or in prod.
+      if (isLoopbackHost(window.location.hostname)) {
+        axios.get(`${API}/public/customer-auth/dev-otp`, { params: { phone: loginPhone } })
+          .then(r => { setLoginDevOtp(r.data.otp); setLoginOtp(r.data.otp); })
+          .catch(() => {});
+      }
     } catch (e) {
-      setLoginError(e.response?.data?.error || e.response?.data?.message || 'Failed to send OTP.');
+      setLoginError(e.response?.data?.error || e.response?.data?.message || 'Could not send the WhatsApp OTP. Please try again.');
     } finally { setLoginLoading(false); }
   };
 
   const handleVerifyOtp = async () => {
+    if (loginLoading) return; // guard against double-submit
     if (!/^\d{6}$/.test(loginOtp)) { setLoginError('Enter the 6-digit OTP.'); return; }
     setLoginLoading(true); setLoginError('');
     try {
@@ -10420,7 +10435,7 @@ function ShopApp() {
               <p className="s2-login-sub">
                 {loginStep === 'phone'
                   ? 'Login or create an account using your mobile number.'
-                  : <>OTP sent to <strong>+91 {loginPhone.slice(0,2)}••••••{loginPhone.slice(-2)}</strong></>
+                  : <>OTP sent via WhatsApp to <strong>+91 {loginPhone.slice(0,2)}••••••{loginPhone.slice(-2)}</strong></>
                 }
               </p>
             </div>
@@ -10437,15 +10452,26 @@ function ShopApp() {
                     placeholder="Enter 10-digit number"
                     value={loginPhone}
                     onChange={e => { setLoginPhone(e.target.value.replace(/\D/g,'').slice(0,10)); setLoginError(''); }}
-                    onKeyDown={e => e.key === 'Enter' && loginPhone.length === 10 && handleSendOtp()}
+                    onKeyDown={e => e.key === 'Enter' && !loginLoading && loginPhone.length === 10 && handleSendOtp()}
                     autoFocus />
                 </div>
+                <p className="s2-login-sub" style={{display:'flex',alignItems:'center',gap:6,fontSize:12.5,marginTop:-4}}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="#25D366" aria-hidden="true">
+                    <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.87.5 3.62 1.44 5.15L2 22l5.1-1.55a9.87 9.87 0 0 0 4.94 1.3h.01c5.46 0 9.9-4.45 9.9-9.91C21.96 6.45 17.5 2 12.04 2zm5.86 14.03c-.25.7-1.45 1.35-2 1.43-.52.08-1.07.11-1.72-.11-.4-.13-.9-.3-1.56-.58-2.74-1.18-4.53-3.93-4.67-4.12-.14-.18-1.12-1.49-1.12-2.84 0-1.35.71-2 .96-2.28.25-.27.54-.34.72-.34h.52c.17 0 .4-.06.62.48.24.57.8 1.98.88 2.12.08.14.13.3.03.48-.11.19-.17.3-.31.46-.14.17-.3.37-.43.5-.14.14-.28.29-.12.56.17.28.76 1.26 1.63 2.03 1.12 1 2.07 1.32 2.37 1.47.3.14.47.12.65-.07.17-.2.73-.85.92-1.14.2-.3.4-.25.66-.15.27.1 1.7.8 1.99.95.3.14.49.22.56.34.08.13.08.72-.17 1.42z"/>
+                  </svg>
+                  A 6-digit code will be sent to this number via WhatsApp.
+                </p>
                 {loginError && <p className="s2-login-error">{loginError}</p>}
                 <button className="s2-login-cta" disabled={loginLoading || loginPhone.length !== 10}
                   onClick={handleSendOtp}>
                   {loginLoading
                     ? <><span className="s2-login-spinner" /> Sending OTP…</>
-                    : 'Continue with OTP →'}
+                    : <>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.87.5 3.62 1.44 5.15L2 22l5.1-1.55a9.87 9.87 0 0 0 4.94 1.3h.01c5.46 0 9.9-4.45 9.9-9.91C21.96 6.45 17.5 2 12.04 2zm5.86 14.03c-.25.7-1.45 1.35-2 1.43-.52.08-1.07.11-1.72-.11-.4-.13-.9-.3-1.56-.58-2.74-1.18-4.53-3.93-4.67-4.12-.14-.18-1.12-1.49-1.12-2.84 0-1.35.71-2 .96-2.28.25-.27.54-.34.72-.34h.52c.17 0 .4-.06.62.48.24.57.8 1.98.88 2.12.08.14.13.3.03.48-.11.19-.17.3-.31.46-.14.17-.3.37-.43.5-.14.14-.28.29-.12.56.17.28.76 1.26 1.63 2.03 1.12 1 2.07 1.32 2.37 1.47.3.14.47.12.65-.07.17-.2.73-.85.92-1.14.2-.3.4-.25.66-.15.27.1 1.7.8 1.99.95.3.14.49.22.56.34.08.13.08.72-.17 1.42z"/>
+                        </svg>
+                        Send OTP via WhatsApp
+                      </>}
                 </button>
                 <p className="s2-login-tos">
                   By continuing, you agree to our{' '}
@@ -10460,8 +10486,16 @@ function ShopApp() {
                   placeholder="• • • • • •"
                   value={loginOtp}
                   onChange={e => { setLoginOtp(e.target.value.replace(/\D/g,'').slice(0,6)); setLoginError(''); }}
-                  onKeyDown={e => e.key === 'Enter' && loginOtp.length === 6 && handleVerifyOtp()}
+                  onKeyDown={e => e.key === 'Enter' && !loginLoading && loginOtp.length === 6 && handleVerifyOtp()}
                   autoFocus />
+                {loginOtpJustSent && !loginError && (
+                  <p className="s2-login-sub" style={{color:'#16A34A',fontSize:12.5}}>✓ OTP sent via WhatsApp.</p>
+                )}
+                {loginDevOtp && (
+                  <p className="s2-login-sub" style={{color:'#B45309',fontSize:12,background:'#FFFBEB',border:'1px solid #FDE68A',borderRadius:6,padding:'6px 10px'}}>
+                    DEV MODE — WhatsApp isn't configured, so this code was auto-filled instead of being sent: <strong>{loginDevOtp}</strong>
+                  </p>
+                )}
                 {loginError && <p className="s2-login-error">{loginError}</p>}
                 <button className="s2-login-cta" disabled={loginLoading || loginOtp.length !== 6}
                   onClick={handleVerifyOtp}>
@@ -10473,12 +10507,14 @@ function ShopApp() {
                   {otpCountdown > 0 ? (
                     <span className="s2-login-countdown">Resend OTP in <strong>{otpCountdown}s</strong></span>
                   ) : (
-                    <button className="s2-login-resend-btn" onClick={() => { setLoginOtp(''); setLoginError(''); handleSendOtp(); }}>
+                    <button className="s2-login-resend-btn" disabled={loginLoading}
+                      onClick={() => { setLoginOtp(''); setLoginError(''); setLoginDevOtp(''); handleSendOtp(); }}>
                       Resend OTP
                     </button>
                   )}
                   <span className="s2-login-sep">·</span>
-                  <button className="s2-login-change-btn" onClick={() => { setLoginStep('phone'); setLoginOtp(''); setLoginError(''); }}>
+                  <button className="s2-login-change-btn" disabled={loginLoading}
+                    onClick={() => { setLoginStep('phone'); setLoginOtp(''); setLoginError(''); setLoginOtpJustSent(false); setLoginDevOtp(''); }}>
                     Change Number
                   </button>
                 </div>
