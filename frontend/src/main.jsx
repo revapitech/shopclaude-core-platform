@@ -330,8 +330,10 @@ function VariantGroupsBuilder({ groups, setGroups, combinations, setCombinations
 
   // Colour-only: combinations are kept in sync automatically (no explicit Generate step) —
   // picking/removing a colour immediately reflects in what will be submitted. Price/purchase/
-  // MRP/stock are left blank so the save logic (already in createProduct/performEditSave)
-  // inherits them uniformly from the main form fields, same as every other field here.
+  // MRP are left blank so the save logic (already in createProduct/performEditSave) inherits
+  // them uniformly from the main form fields. Stock and images, by contrast, ARE independent
+  // per colour (stockQty defaults to the main form's stock as a starting point, editable below;
+  // imageSlots is a plural array so a colour can carry more than one photo).
   useEffect(() => {
     if (!isColourOnly) return;
     const result = generateCombinations(groups);
@@ -342,9 +344,9 @@ function VariantGroupsBuilder({ groups, setGroups, combinations, setCombinations
       if (prev) return { ...prev, attrs: c.attrs };
       return {
         key: c.key, attrs: c.attrs, sku: suggestSku(baseSku, c.attrs),
-        purchasePrice: '', sellingPrice: '', mrp: '', stockQty: '',
+        purchasePrice: '', sellingPrice: '', mrp: '', stockQty: basePricing.stockQty ?? '',
         active: basePricing.active !== false, trackStock: true, enabled: true,
-        imageSlot: null, existing: null,
+        imageSlot: null, imageSlots: [], existing: null,
       };
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -405,25 +407,44 @@ function VariantGroupsBuilder({ groups, setGroups, combinations, setCombinations
             onClear={colourGroup.values.length ? () => clearGroupValues(0) : null} />
           {colourGroup.values.length > 0 && (
             <div className="colour-photo-row">
-              <div className="modal-label" style={{ marginTop: 8 }}>Photo per colour <span style={{ fontWeight: 400, color: '#9ca3af', textTransform: 'none', letterSpacing: 0 }}>(optional — falls back to the Product Images above if skipped)</span></div>
-              <div className="colour-photo-tiles">
+              <div className="modal-label" style={{ marginTop: 8 }}>
+                Stock &amp; Photos per colour <span style={{ fontWeight: 400, color: '#9ca3af', textTransform: 'none', letterSpacing: 0 }}>
+                  (images optional — falls back to the Product Images above if skipped; price/MRP/SKU stay shared from the main form above)
+                </span>
+              </div>
+              <div className="colour-stock-list">
                 {colourGroup.values.map(c => {
                   const key = comboKey({ Colour: c });
                   const combo = combinations.find(x => x.key === key);
+                  const slots = combo?.imageSlots || [];
                   return (
-                    <label key={c} className="colour-photo-tile">
-                      {combo?.imageSlot?.preview ? (
-                        <img src={combo.imageSlot.preview} alt={c} />
-                      ) : (
-                        <span className="colour-photo-plus">＋</span>
-                      )}
-                      <input type="file" accept="image/*" style={{ display: 'none' }}
-                        onChange={e => { const f = e.target.files?.[0]; if (f) updateCombo(key, { imageSlot: { file: f, preview: URL.createObjectURL(f) } }); }} />
-                      <span className="colour-photo-label">
+                    <div key={c} className="colour-stock-item" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span className="colour-stock-name">
                         {COLOR_CSS[c] && <span className="csf-swatch" style={{ background: COLOR_CSS[c] }} />}
                         {c}
                       </span>
-                    </label>
+                      <input type="number" min="0" className="colour-stock-input" placeholder="Stock"
+                        value={combo?.stockQty ?? ''}
+                        onChange={e => updateCombo(key, { stockQty: e.target.value })} />
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {slots.map((slot, i) => (
+                          <div key={i} className="variant-img-preview" style={{ width: 44, height: 44 }}>
+                            <img src={slot.preview} alt={c} style={{ width: 44, height: 44 }} />
+                            <button type="button" className="variant-img-remove"
+                              onClick={() => updateCombo(key, { imageSlots: slots.filter((_, si) => si !== i) })}>✕</button>
+                          </div>
+                        ))}
+                        <label className="variant-img-upload" style={{ width: 44, height: 44, fontSize: 16 }}>＋
+                          <input type="file" accept="image/*" multiple style={{ display: 'none' }}
+                            onChange={e => {
+                              const files = Array.from(e.target.files || []);
+                              if (!files.length) return;
+                              const newSlots = files.map(f => ({ file: f, preview: URL.createObjectURL(f) }));
+                              updateCombo(key, { imageSlots: [...slots, ...newSlots] });
+                            }} />
+                        </label>
+                      </div>
+                    </div>
                   );
                 })}
               </div>
@@ -2804,13 +2825,28 @@ function App() {
   const setFormGroups = (updater) => setForm(f => ({ ...f, variantGroups: typeof updater === 'function' ? updater(f.variantGroups) : updater }));
   const setFormCombinations = (updater) => setForm(f => ({ ...f, combinations: typeof updater === 'function' ? updater(f.combinations) : updater }));
 
-  // Uploads each combination's own image (if a new file was chosen) and returns a JSON map
-  // keyed by the combination's comboKey — generalizes the old per-colour-photo mechanism to
-  // any attribute combination, reusing the same /upload endpoint.
+  // Uploads each combination's own image(s) and returns a JSON map keyed by the combination's
+  // comboKey — generalizes the old per-colour-photo mechanism to any attribute combination,
+  // reusing the same /upload endpoint. Colour-only combos carry `imageSlots` (array — a colour
+  // can have more than one photo, joined comma-separated like the general product images are);
+  // every other variant combination still carries a single `imageSlot`, unchanged.
   const uploadComboImages = async (combinations) => {
     const result = {};
     for (const c of (combinations || [])) {
-      if (c.imageSlot?.file) {
+      if (Array.isArray(c.imageSlots)) {
+        const urls = [];
+        for (const slot of c.imageSlots) {
+          if (slot.file) {
+            const fd = new FormData();
+            fd.append('file', slot.file);
+            const res = await axios.post(`${API}/upload`, fd);
+            urls.push(res.data.url);
+          } else if (slot.serverUrl) {
+            urls.push(slot.serverUrl); // unchanged — keep what was already saved
+          }
+        }
+        if (urls.length) result[c.key] = urls.join(',');
+      } else if (c.imageSlot?.file) {
         const fd = new FormData();
         fd.append('file', c.imageSlot.file);
         const res = await axios.post(`${API}/upload`, fd);
@@ -3005,9 +3041,12 @@ function App() {
       preview: url ? `${BACKEND}${url}` : null,
       serverUrl: url || null,
     });
-    // The colour photo lives inside imageUrl too (for display elsewhere), so exclude it here —
-    // otherwise it'd show twice: once in its own variant tile, once in the general images.
-    const existingUrls = (p.imageUrl || '').split(',').filter(Boolean).filter(u => u !== p.colorPhotoUrl);
+    // The colour photo(s) live inside imageUrl too (for display elsewhere), so exclude them
+    // here — otherwise they'd show twice: once in their own colour's tile, once in the general
+    // images. colorPhotoUrl can itself be a comma-joined list (a colour with >1 photo), so
+    // compare against the whole set, not a single string.
+    const colourUrlSet = new Set((p.colorPhotoUrl || '').split(',').filter(Boolean));
+    const existingUrls = (p.imageUrl || '').split(',').filter(Boolean).filter(u => !colourUrlSet.has(u));
 
     // Sibling variant products — same base SKU + category, created together as one family.
     // Generic across ANY attribute (not just colour) so Size×Pages etc. families are also
@@ -3046,12 +3085,18 @@ function App() {
       const attrs = attrsOf(row);
       const key = comboKey(attrs);
       const imgUrl = variantImagesMap[key] || row.colorPhotoUrl || null;
+      // imgUrl may be a single URL or a comma-joined list (a colour with multiple photos) —
+      // imageSlot (singular, used by the generic matrix UI) always gets the first; imageSlots
+      // (plural, used by the colour-only UI) gets all of them.
+      const urls = imgUrl ? imgUrl.split(',').filter(Boolean) : [];
       return {
         key, attrs,
         sku: row.sku || '', purchasePrice: row.purchasePrice ?? '', sellingPrice: row.sellingPrice ?? '',
         mrp: row.mrp ?? '', stockQty: row.stockQty ?? 0,
         active: row.active ?? false, trackStock: row.trackStock !== false,
-        enabled: true, imageSlot: imgUrl ? makeSlot(imgUrl) : null,
+        enabled: true,
+        imageSlot: urls.length ? makeSlot(urls[0]) : null,
+        imageSlots: urls.map(makeSlot),
         existing: row,
       };
     });
@@ -9309,8 +9354,24 @@ function ShopApp() {
     const dpUrls = imgUrls(dp);
     // Group all colour-variant siblings (same name + category — the public API doesn't
     // expose `sku`, so unlike the admin side this can't group by base SKU; see
-    // dedupeColorFamilies above) so we can render them as a single product with a colour picker
-    const colorFamily = products.filter(p => p.category === dp.category && p.name === dp.name && p.color);
+    // dedupeColorFamilies above) so we can render them as a single product with a colour picker.
+    // One entry PER DISTINCT COLOUR, not per row — a Colour+Size product has multiple rows per
+    // colour (one per size), and without this dedupe the picker rendered a duplicate chip per
+    // size (e.g. "Red" appearing twice for Red/S and Red/M). When more than one row shares a
+    // colour, prefer the one matching the currently-selected size, so switching colour doesn't
+    // silently also change the selected size when that size exists in the new colour too.
+    const colorFamily = (() => {
+      const raw = products.filter(p => p.category === dp.category && p.name === dp.name && p.color);
+      if (raw.length <= 1) return [];
+      const byColor = {};
+      raw.forEach(p => {
+        const existing = byColor[p.color];
+        if (!existing || (detailSize && p.size === detailSize && existing.size !== detailSize)) {
+          byColor[p.color] = p;
+        }
+      });
+      return Object.entries(byColor).map(([color, product]) => ({ color, product }));
+    })();
     const hasColorFamily = colorFamily.length > 1;
 
     // Aggregate size options across all siblings with the same name + category.
@@ -9399,13 +9460,24 @@ function ShopApp() {
               <div className="s2-detail-attr-block">
                 <div className="s2-attr-lbl">Colour</div>
                 <div className="s2-detail-color-chips">
-                  {hasColorFamily ? colorFamily.map(variant => {
-                    const c = variant.color;
+                  {hasColorFamily ? colorFamily.map(({ color: c, product: variant }) => {
                     const isOos = isOutOfStock(variant) || variant.active === false;
                     return (
-                      <button key={variant.id} disabled={isOos}
-                        className={`s2-color-chip ${variant.id === dp.id ? 's2-color-chip-on' : ''} ${isOos ? 's2-color-chip-oos' : ''}`}
-                        onClick={() => { if (!isOos) { setDetailProduct(variant); setDetailQty(1); setDetailImgIdx(0); setDetailColor(c); } }}>
+                      <button key={c} disabled={isOos}
+                        className={`s2-color-chip ${c === dp.color ? 's2-color-chip-on' : ''} ${isOos ? 's2-color-chip-oos' : ''}`}
+                        onClick={() => {
+                          if (isOos) return;
+                          setDetailProduct(variant);
+                          setDetailQty(1);
+                          setDetailImgIdx(0);
+                          setDetailColor(c);
+                          // Keep detailSize in sync with whatever size this colour's row
+                          // actually has — otherwise it can go stale (e.g. staying "S" after
+                          // switching to a colour that only has "M"), which would then send
+                          // the wrong selectedSize to the cart even though stock/price (keyed
+                          // off the row's own id/barcode) stay correct either way.
+                          setDetailSize(variant.size?.split(',')[0]?.trim() || '');
+                        }}>
                         <span className="s2-color-dot"
                           style={{background: COLOR_CSS[c] || '#ccc', border: c === 'White' ? '1px solid #ddd' : 'none'}} />
                         {c}

@@ -48,5 +48,14 @@ public class LegacyDataRepair implements CommandLineRunner {
             log.warn("LegacyDataRepair: backfilled stock_restored=false on {} pre-existing shop_order row(s) "
                     + "that predated the cancellation feature's schema change.", updated);
         }
+
+        // product.image_url / color_photo_url predate their TEXT columnDefinition (added when
+        // colour variants gained multi-image support) — unlike adding a brand-new column,
+        // Hibernate's ddl-auto:update does not reliably widen an EXISTING varchar(255) column
+        // to TEXT (observed directly: no ALTER appeared in the startup log for either column).
+        // ALTER COLUMN ... TYPE TEXT is itself idempotent in Postgres — a no-op once already
+        // TEXT — so this is safe to run on every startup, same as the backfill above.
+        jdbcTemplate.execute("ALTER TABLE product ALTER COLUMN image_url TYPE TEXT");
+        jdbcTemplate.execute("ALTER TABLE product ALTER COLUMN color_photo_url TYPE TEXT");
     }
 }
