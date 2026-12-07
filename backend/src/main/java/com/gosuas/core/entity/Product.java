@@ -44,11 +44,18 @@ public class Product {
     private Integer lowStockAlertQty;
     private Boolean active;
     private LocalDateTime createdAt;
+
+    // TEXT, not the Hibernate-default VARCHAR(255): this is a comma-joined list of image URLs
+    // (general photos, now possibly combined with several per-colour photos), which can exceed
+    // 255 chars with just 4-5 uploads.
+    @Column(columnDefinition = "TEXT")
     private String imageUrl;
 
-    // The colour variant's own dedicated photo, tracked separately from the general imageUrl
-    // list above (which also includes it, for display) so Edit can tell them apart on reload.
-    @Column(name = "color_photo_url")
+    // The colour variant's own dedicated photo(s) — comma-joined when a colour has more than
+    // one image — tracked separately from the general imageUrl list above (which also includes
+    // them, for display) so Edit can tell them apart on reload. TEXT for the same reason as
+    // imageUrl above.
+    @Column(name = "color_photo_url", columnDefinition = "TEXT")
     private String colorPhotoUrl;
 
     @Column(columnDefinition = "TEXT")
