@@ -35,6 +35,7 @@ class ShopOrderCancellationServiceTest {
     @Mock private ShopOrderRepository shopOrderRepository;
     @Mock private ProductRepository productRepository;
     @Mock private TenantRepository tenantRepository;
+    @Mock private OrderNotificationService orderNotificationService;
 
     private ShopOrderCancellationService service;
 
@@ -44,7 +45,7 @@ class ShopOrderCancellationServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new ShopOrderCancellationService(shopOrderRepository, productRepository, tenantRepository);
+        service = new ShopOrderCancellationService(shopOrderRepository, productRepository, tenantRepository, orderNotificationService);
     }
 
     private Tenant tenant(Boolean allowConfirmed) {
