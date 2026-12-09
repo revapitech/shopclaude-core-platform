@@ -310,7 +310,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
             <div className="sc-form-row">
               <label className="sc-form-label">Phone (optional)</label>
               <input className={`sc-form-input${step2Touched.phone && phoneError ? ' error' : ''}`}
-                type="tel" inputMode="numeric" placeholder="9876543210" maxLength={10}
+                type="tel" inputMode="numeric" placeholder="Enter mobile number" maxLength={10}
                 value={phone} onChange={e => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
                 onBlur={() => touchStep2('phone')} />
               {step2Touched.phone && phoneError && <div className="sc-field-error">{phoneError}</div>}

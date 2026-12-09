@@ -583,6 +583,10 @@ img { width: 140px; height: 44px; object-fit: contain; }
   background: linear-gradient(135deg, #1E3A5F 0%, #F5971E 100%) !important;
   color: #fff !important; border-color: transparent !important;
   box-shadow: 0 6px 20px rgba(30,58,95,0.3) !important;
+  /* The gradient's orange half drops white text to ~2.3:1 contrast on its own —
+     the navy half is already fine, so a shadow (not a color change) is the fix that
+     works across the whole gradient. */
+  text-shadow: 0 1px 3px rgba(0,0,0,0.45);
 }
 .s2-tab-icon { font-size: 15px; }
 
@@ -734,7 +738,7 @@ img { width: 140px; height: 44px; object-fit: contain; }
 .s2-cart-price-each { font-size: 12px; color: #999; font-family: Arial, sans-serif; margin-top: 2px; }
 .s2-qty-wrap { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .s2-qty-btn { width: 28px; height: 28px; background: #EEF4FF; border: 1px solid #C8DAF0; border-radius: 4px; cursor: pointer; font-size: 16px; display: flex; align-items: center; justify-content: center; padding: 0; margin: 0; color: #333; }
-.s2-qty-btn:hover { background: #F5971E; border-color: #F5971E; color: #fff; }
+.s2-qty-btn:hover { background: #F5971E; border-color: #F5971E; color: #111; }
 .s2-qty-num { min-width: 20px; text-align: center; font-size: 14px; font-weight: 600; font-family: Arial, sans-serif; }
 .s2-cart-line { font-size: 14px; font-weight: 600; color: #1a1a1a; min-width: 72px; text-align: right; font-family: Arial, sans-serif; flex-shrink: 0; }
 .s2-cart-footer { padding: 16px 24px; border-top: 1px solid #D5E5F5; flex-shrink: 0; background: #F5F8FF; }
@@ -763,7 +767,7 @@ img { width: 140px; height: 44px; object-fit: contain; }
 .s2-summary-total strong { color: #1a1a1a; }
 .s2-form-error { color: #c0392b; font-size: 13px; font-family: Arial, sans-serif; }
 .s2-place-btn { padding: 14px; background: #1a1a1a; color: #fff; border: none; cursor: pointer; font-size: 13px; letter-spacing: 2px; text-transform: uppercase; font-family: Arial, sans-serif; margin: 6px 0 0; border-radius: 4px; }
-.s2-place-btn:hover { background: #F5971E; }
+.s2-place-btn:hover { background: #F5971E; color: #111; }
 
 /* Order success */
 .s2-success-page { min-height: 100vh; background: #F5F8FF; display: flex; align-items: center; justify-content: center; padding: 24px; }

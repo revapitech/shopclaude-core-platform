@@ -2504,6 +2504,13 @@ function App() {
     if (isLoggedIn) { loadProducts(); loadTenantInfo(); loadTenantCategories(); loadDigitalProducts(); loadExpenseSummary(); loadBills(); }
   }, [isLoggedIn]);
 
+  // Home's own data (products, bills) is already loaded by the effect above on login,
+  // regardless of which tab happens to be active at that moment — this ref lets the
+  // page-switch effect below skip re-fetching it a second time right then, while still
+  // refreshing every time the user actually *returns* to Home after visiting another tab
+  // (previously Home only ever loaded once, at login, and went stale after that).
+  const homeFreshRef = useRef(true);
+
   // Vendor order-cancellation notifications — polled (not pushed) since there's no
   // websocket/SSE infra in this app; this is the "appropriate real-time update mechanism"
   // for an admin dashboard that's otherwise entirely request/response. Runs regardless of
@@ -2548,7 +2555,15 @@ function App() {
   }, [tenantInfo?.plan]);
 
   useEffect(() => {
-    if (isLoggedIn && activePage === 'reports') { loadBills(); if (!rptStats) loadReports('', ''); }
+    if (isLoggedIn && activePage === 'home') {
+      if (homeFreshRef.current) homeFreshRef.current = false;
+      else { loadProducts(); loadBills(); }
+    }
+    // Always reload on (re-)entering Reports — previously only loaded once ever (`if
+    // (!rptStats)`), so revisiting this tab kept showing data from whenever it was first
+    // opened. Reloads with whatever date range is currently selected, not a hardcoded
+    // all-time reset, so the user's filter survives a tab switch.
+    if (isLoggedIn && activePage === 'reports') { loadBills(); loadReports(rptFrom, rptTo); }
     if (isLoggedIn && activePage === 'customers')
       axios.get(`${API}/admin/customers`).then(r => setCustomers(r.data)).catch(e => console.error('Failed to load customers:', e));
     if (isLoggedIn && activePage === 'orders') {
