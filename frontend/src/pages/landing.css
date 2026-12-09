@@ -31,11 +31,15 @@
 .sc-nav-links { display: flex; align-items: center; gap: 28px; }
 .sc-nav-link { font-size: 14px; color: var(--sc-gray); cursor: pointer; background: none; border: none;
   padding: 0; text-decoration: none; }
-.sc-nav-link:hover { color: var(--sc-purple); }
+/* Explicit background here, not just color: main.jsx globally loads style.css, whose
+   generic `button:hover { background: var(--burgundy-d); }` has lower specificity than this
+   rule's color but still wins the background property since .sc-nav-link:hover didn't set
+   one — leaving dark-navy text on a dark-maroon background (~1:1 contrast, unreadable). */
+.sc-nav-link:hover { color: var(--sc-purple); background: none; }
 .sc-btn-outline { border: 1px solid var(--sc-purple); color: var(--sc-purple); background: #fff;
   padding: 8px 18px; border-radius: 6px; font-size: 14px; font-weight: 600; cursor: pointer; }
 .sc-btn-outline:hover { background: var(--sc-purple-light); }
-.sc-btn-primary { background: var(--sc-orange); color: #fff; border: none;
+.sc-btn-primary { background: var(--sc-orange); color: #111; border: none;
   padding: 10px 22px; border-radius: 6px; font-size: 14px; font-weight: 700; cursor: pointer; }
 .sc-btn-primary:hover { background: var(--sc-orange-dark); }
 .sc-btn-primary:disabled { opacity: 0.7; cursor: not-allowed; }
@@ -417,7 +421,7 @@
   box-shadow: 0 24px 64px rgba(0,0,0,0.2); position: relative; max-height: 90vh; overflow-y: auto; }
 .sc-modal-close { position: absolute; top: 16px; right: 16px; background: none; border: none;
   font-size: 20px; cursor: pointer; color: var(--sc-gray); line-height: 1; }
-.sc-modal-close:hover { color: var(--sc-dark); }
+.sc-modal-close:hover { color: var(--sc-dark); background: none; } /* same cross-file leak as .sc-nav-link:hover above */
 .sc-modal-title { font-size: 22px; font-weight: 800; margin: 0 0 6px; }
 .sc-modal-sub { font-size: 14px; color: var(--sc-gray); margin: 0 0 24px; }
 .sc-modal-steps { display: flex; gap: 0; margin-bottom: 28px; }
