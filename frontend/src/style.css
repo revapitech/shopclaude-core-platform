@@ -2996,7 +2996,14 @@ section {
 
 /* Parent product name — clickable with a rotating chevron when it has colour variants */
 .inv-name-toggle { display: inline-flex; align-items: center; gap: 7px; background: none; border: none; margin: 0; padding: 0; font: inherit; font-weight: 600; color: #0f172a; cursor: pointer; text-align: left; }
-.inv-name-toggle:hover { color: #1E3A5F; text-decoration: underline; }
+/* Explicit background here, not just color: this is a <button>, and the generic
+   `button:hover { background: var(--burgundy-d); }` a few hundred lines up has equal
+   class-specificity for the background property (this rule only touches color), so its
+   dark-maroon background was winning the tie-break on element count — leaving dark-navy
+   text on a dark-maroon background (the row's own light-pink hover background sits behind
+   it, so this button-level leak was the only thing actually visible as "unreadable"). */
+.inv-name-toggle:hover { color: #1E3A5F; text-decoration: underline; background: none; }
+.inv-name-toggle:focus-visible { outline: 2px solid #1E3A5F; outline-offset: 2px; background: none; }
 .inv-chevron { display: inline-flex; align-items: center; justify-content: center; color: #64748b; flex-shrink: 0; transition: transform .2s ease; }
 .inv-chevron.open { transform: rotate(90deg); }
 
