@@ -7,7 +7,10 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Entity
-@Table(indexes = @Index(name = "idx_product_tenant_id", columnList = "tenant_id"))
+@Table(indexes = {
+    @Index(name = "idx_product_tenant_id", columnList = "tenant_id"),
+    @Index(name = "idx_product_family_id", columnList = "family_id")
+})
 @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
 public class Product {
     @Id
@@ -69,6 +72,16 @@ public class Product {
 
     @Column(name = "variant_attrs", columnDefinition = "TEXT")
     private String variantAttrs;
+
+    // Groups every row belonging to the same parent product together — assigned once, shared
+    // by every variant combination generated/edited together. The authoritative replacement for
+    // grouping by category+SKU-prefix pattern-matching, which silently fragmented a single
+    // product into several "families" whenever it had 2+ variant attributes (e.g. Colour+Size),
+    // since the old heuristic only ever stripped the LAST "-XXX" suffix segment. Null for
+    // products saved before this existed; callers fall back to the legacy heuristic only in
+    // that case, so existing data keeps working without a migration.
+    @Column(name = "family_id")
+    private UUID familyId;
 
     @Column(name = "hsn_code")
     private String hsnCode;

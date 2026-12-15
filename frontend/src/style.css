@@ -815,6 +815,7 @@ img { width: 140px; height: 44px; object-fit: contain; }
 .s2-step-line.s2-step-done { background: #1a1a1a; }
 .s2-track-items { border-top: 1px solid #D5E5F5; padding-top: 14px; margin-bottom: 12px; }
 .s2-track-item { display: flex; justify-content: space-between; font-size: 13px; color: #666; padding: 4px 0; font-family: Arial, sans-serif; }
+.s2-track-item-variant { font-size: 11px; color: #999; margin-top: 1px; }
 .s2-track-total { display: flex; justify-content: space-between; font-size: 16px; border-top: 1px solid #D5E5F5; padding-top: 10px; margin-top: 8px; font-family: Arial, sans-serif; }
 .s2-track-total strong { color: #1a1a1a; }
 .s2-track-addr { font-size: 12px; color: #888; border-top: 1px solid #D5E5F5; padding-top: 10px; font-family: Arial, sans-serif; line-height: 1.5; }
@@ -1235,11 +1236,13 @@ img { width: 140px; height: 44px; object-fit: contain; }
 .s2-thumb-active { border-color: #1E3A5F !important; }
 
 /* Info panel */
-.s2-detail-info { display: flex; flex-direction: column; gap: 14px; padding-top: 8px; }
+/* min-width: 0 lets this grid column shrink below its content's natural width — without it,
+   a long unbroken word/URL in the description forces the whole grid (and page) wider. */
+.s2-detail-info { display: flex; flex-direction: column; gap: 14px; padding-top: 8px; min-width: 0; }
 .s2-detail-cat {
   font-size: 12px; text-transform: uppercase; letter-spacing: 2px; color: #4A78B0; font-weight: 600;
 }
-.s2-detail-name { font-size: 26px; font-weight: 700; color: #1a1a1a; line-height: 1.3; margin: 0; }
+.s2-detail-name { font-size: 26px; font-weight: 700; color: #1a1a1a; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
 .s2-detail-price { font-size: 24px; font-weight: 700; color: #1E3A5F; }
 .s2-detail-attrs { display: flex; gap: 24px; flex-wrap: wrap; }
 .s2-detail-attr { display: flex; flex-direction: column; gap: 2px; }
@@ -1247,7 +1250,14 @@ img { width: 140px; height: 44px; object-fit: contain; }
 .s2-attr-val { font-size: 14px; font-weight: 600; color: #333; }
 .s2-detail-desc { border-top: 1px solid #D5E5F5; padding-top: 14px; }
 .s2-detail-desc-title { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #888; margin-bottom: 8px; }
-.s2-detail-desc-text { font-size: 14px; color: #555; line-height: 1.7; margin: 0; white-space: pre-wrap; }
+.s2-detail-desc-text {
+  font-size: 14px; color: #555; line-height: 1.7; margin: 0; white-space: pre-wrap;
+  /* overflow-wrap:anywhere lets a continuous long word/URL break mid-string to fit its
+     container instead of forcing the page wider; word-break is a fallback for older
+     browsers that don't support the "anywhere" keyword. */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .s2-detail-qty-row { display: flex; align-items: center; gap: 16px; }
 .s2-detail-qty {
   display: flex; align-items: center; gap: 0;

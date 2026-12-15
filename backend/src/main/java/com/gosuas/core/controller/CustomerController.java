@@ -241,6 +241,11 @@ public class CustomerController {
         im.put("productName", i.getProductName());
         im.put("quantity", i.getQuantity());
         im.put("lineTotal", i.getLineTotal());
+        im.put("selectedColor", i.getSelectedColor());
+        im.put("selectedSize", i.getSelectedSize());
+        // Named "variantAttrs" (not "selectedAttrsJson") so the frontend's variantLabel()
+        // helper reads order items the same way it already reads Product rows.
+        im.put("variantAttrs", i.getSelectedAttrsJson());
         return im;
     }
 }

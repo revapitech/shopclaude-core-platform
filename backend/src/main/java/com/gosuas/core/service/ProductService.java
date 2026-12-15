@@ -104,6 +104,7 @@ public class ProductService {
                 .rentalAvailable(isRental ? Boolean.TRUE : (request.rentalAvailable() != null ? request.rentalAvailable() : Boolean.FALSE))
                 .trackStock(request.trackStock() != null ? request.trackStock() : Boolean.TRUE)
                 .variantImages(request.variantImages())
+                .familyId(request.familyId())
                 .build();
         return productRepository.save(product);
     }
@@ -285,6 +286,10 @@ public class ProductService {
         product.setDiscountValue(request.discountValue());
         product.setDiscountStart(request.discountStart());
         product.setDiscountEnd(request.discountEnd());
+        // Always set (not guarded by != null): the frontend sends the full intended value
+        // every time — the shared id to keep, a freshly generated one, or null when the
+        // product no longer has any variant groups — same convention as color/size above.
+        product.setFamilyId(request.familyId());
         return productRepository.save(product);
     }
 }
