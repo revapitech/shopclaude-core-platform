@@ -57,7 +57,8 @@ class ProductVariantStockTest {
             stock, 5, null, null, false, false, null, true,
             "{\"Colour\":\"" + color + "\"}", false, "OTHER",
             null, null, null, null, null, null, null,
-            null, null, null, null, null
+            null, null, null, null, null,
+            null // familyId
         );
     }
 
@@ -157,7 +158,8 @@ class ProductVariantStockTest {
             new BigDecimal("200"), new BigDecimal("499"), new BigDecimal("599"),
             -1, 5, null, null, false, false, null, true,
             "{\"Colour\":\"Red\"}", false, "OTHER", null, null, null, null, null, null, null,
-            null, null, null, null, null
+            null, null, null, null, null,
+            null // familyId
         );
 
         assertThatThrownBy(() -> productService.create(bad))
@@ -176,7 +178,8 @@ class ProductVariantStockTest {
             new BigDecimal("200"), new BigDecimal("499"), new BigDecimal("599"),
             -5, 5, null, null, false, false, null, true,
             "{\"Colour\":\"Red\"}", false, "OTHER", null, null, null, null, null, null, null,
-            null, null, null, null, null
+            null, null, null, null, null,
+            null // familyId
         );
 
         assertThatThrownBy(() -> productService.update(productId, bad))

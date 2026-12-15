@@ -16,6 +16,9 @@ import { getToken, setToken, clearToken } from './utils/session.js';
 import {
   cartesian, comboKey, combinationCount, generateCombinations,
   suggestSku, validateVariantGroups, isDuplicateValue, MAX_VARIANT_COMBINATIONS,
+  COLOUR_NAME_RE, SIZE_NAME_RE, findAttrValue, attrsOfProduct,
+  findMatchingVariant, availableValuesForGroup, attributeGroupsOfFamily,
+  baseSkuOf, familyOf,
 } from './utils/variantCombinations.js';
 
 function maxPhotosForPlan(plan) {
@@ -148,11 +151,14 @@ const PRESET_ATTRS = {
   genre:   { match: /genre/i,   options: ['Fiction','Non-Fiction','Mystery','Sci-Fi','Romance','Biography','Self-Help','History','Children','Comics'] },
 };
 
+// Works for both Product rows (variantAttrs/color/size) and order-item shapes
+// (variantAttrs/selectedColor/selectedSize — see CustomerController/AdminDataController's
+// item mappings, which alias selectedAttrsJson to the same "variantAttrs" key).
 function variantLabel(p) {
   if (p.variantAttrs) {
     try { return Object.values(JSON.parse(p.variantAttrs)).filter(Boolean).join(' · '); } catch {}
   }
-  return [p.color, p.size].filter(Boolean).join(' · ');
+  return [p.color || p.selectedColor, p.size || p.selectedSize].filter(Boolean).join(' · ');
 }
 
 // A colour variant's own photo is IN ADDITION to the shared/general product photos, not a
@@ -163,12 +169,6 @@ function combineImages(colourUrl, generalUrl) {
   return all.length ? all.join(',') : null;
 }
 
-// Colour-variant siblings share a SKU like "RB4" / "RB4-BLU" / "RB4-BLK" — strip the trailing
-// "-XXX" variant suffix to find the family a product belongs to.
-function baseSkuOf(sku) {
-  const m = (sku || '').match(/^(.+)-([A-Za-z]{2,4})$/);
-  return m ? m[1] : (sku || '');
-}
 
 const COLOR_ABBR = {
   'Red':'RED','Blue':'BLU','Green':'GRN','Orange':'ORG','Sky Blue':'SKY','Sky blue':'SKY',
@@ -2822,6 +2822,16 @@ function App() {
     window.location.reload();
   };
 
+  // ── Reports state ── (must be declared before the early return below — a hook declared
+  // after a conditional return gets skipped pre-login and "appears" post-login, which is
+  // exactly the Rules-of-Hooks violation that crashed the whole app on login with
+  // "Rendered more hooks than during the previous render.")
+  const [rptStats, setRptStats] = useState(null);
+  const [rptLoading, setRptLoading] = useState(false);
+  const [rptFrom, setRptFrom] = useState('');
+  const [rptTo,   setRptTo]   = useState('');
+  const [rptRange, setRptRange] = useState('all');
+
   if (!isLoggedIn) {
     return <Login onLogin={handleLogin} />;
   }
@@ -2933,8 +2943,15 @@ function App() {
         variantImages: variantImagesJson,
       };
       if (enabledCombos.length > 0) {
+        // One shared id for every combo generated together — the authoritative parent-product
+        // identity Inventory/Edit/the billing catalog group by, replacing the old SKU-prefix
+        // pattern match that fragmented a Colour+Size (or any 2+ attribute) product into
+        // several separate "families."
+        const familyId = crypto.randomUUID();
         for (const c of enabledCombos) {
-          const colourVal = c.attrs.Colour || c.attrs.Color || null;
+          // Case/synonym-insensitive lookup — a group named "size"/"Sizes" (not just the
+          // exact literal "Size") must still populate the legacy flat column correctly.
+          const colourVal = findAttrValue(c.attrs, COLOUR_NAME_RE);
           const comboImageUrl = variantImagesJson ? JSON.parse(variantImagesJson)[c.key] : null;
           await axios.post(`${API}/products`, {
             ...base,
@@ -2948,8 +2965,9 @@ function App() {
             active: c.active, trackStock: c.trackStock,
             imageUrl: combineImages(comboImageUrl, imageUrl),
             colorPhotoUrl: comboImageUrl || null,
-            color: colourVal, size: c.attrs.Size || null,
+            color: colourVal, size: findAttrValue(c.attrs, SIZE_NAME_RE),
             variantAttrs: JSON.stringify(c.attrs),
+            familyId,
           });
         }
       } else {
@@ -3042,13 +3060,7 @@ function App() {
 
   // A product row's attribute map — prefers variantAttrs, falls back to the legacy color/size
   // columns for rows saved before variantAttrs existed, so old data keeps displaying correctly.
-  const attrsOf = (row) => {
-    if (row.variantAttrs) { try { return JSON.parse(row.variantAttrs); } catch {} }
-    const a = {};
-    if (row.color) a.Colour = row.color;
-    if (row.size) a.Size = row.size;
-    return a;
-  };
+  const attrsOf = attrsOfProduct;
 
   const openEdit = (p) => {
     const makeSlot = (url) => ({
@@ -3063,12 +3075,12 @@ function App() {
     const colourUrlSet = new Set((p.colorPhotoUrl || '').split(',').filter(Boolean));
     const existingUrls = (p.imageUrl || '').split(',').filter(Boolean).filter(u => !colourUrlSet.has(u));
 
-    // Sibling variant products — same base SKU + category, created together as one family.
-    // Generic across ANY attribute (not just colour) so Size×Pages etc. families are also
-    // recognized: the picker shows the WHOLE family, and Save updates siblings in place
-    // instead of trying to re-create them (which was crashing with "SKU already exists").
-    const baseSku = baseSkuOf(p.sku);
-    const siblings = products.filter(x => x.id !== p.id && x.category === p.category && baseSkuOf(x.sku) === baseSku);
+    // Sibling variant products — resolved by familyOf() (persisted familyId when present,
+    // else the legacy SKU-prefix heuristic for products saved before it existed). Generic
+    // across ANY attribute (not just colour) so Size×Pages etc. families are also recognized:
+    // the picker shows the WHOLE family, and Save updates siblings in place instead of trying
+    // to re-create them (which was crashing with "SKU already exists").
+    const siblings = familyOf(products, p).filter(x => x.id !== p.id);
     const family = [p, ...siblings];
 
     let variantImagesMap = {};
@@ -3133,6 +3145,10 @@ function App() {
       stockQty: p.stockQty ?? 0,
       color: p.color || '', size: p.size || '', barcode: p.barcode,
       ownComboKey: comboKey(attrsOf(p)),
+      // The persisted parent-product id for this family — reused for every combo on save so
+      // they stay grouped; null means this product predates familyId (performEditSave
+      // generates one then, healing the grouping for every sibling found above).
+      familyId: p.familyId || null,
       variantGroups,
       combinations,
       siblingByComboKey,
@@ -3260,7 +3276,7 @@ function App() {
       if (enabledCombos.length === 0) {
         // No variant groups defined — plain single-product edit.
         await axios.put(`${API}/products/${editModal.id}`, {
-          ...base, color: null, size: null, variantAttrs: null,
+          ...base, color: null, size: null, variantAttrs: null, familyId: null,
           sku: editModal.sku, barcode: editModal.barcode, imageUrl, colorPhotoUrl: null,
         });
       } else {
@@ -3276,6 +3292,11 @@ function App() {
           || enabledCombos.find(c => !c.existing || c.existing.id === editModal.id)
           || enabledCombos[0];
 
+        // Reuse the family's existing parent id if it has one; otherwise this product predates
+        // familyId (or is only now gaining its first variant group) — generate one and it'll be
+        // applied to every row below, healing the whole family's grouping in one save.
+        const combosFamilyId = editModal.familyId || crypto.randomUUID();
+
         for (const c of enabledCombos) {
           const comboImageUrl = imagesMap[c.key] || null;
           const payload = {
@@ -3287,8 +3308,9 @@ function App() {
             }),
             stockQty: c.stockQty !== '' ? Number(c.stockQty) : base.stockQty,
             active: c.active, trackStock: c.trackStock,
-            color: c.attrs.Colour || c.attrs.Color || null, size: c.attrs.Size || null,
+            color: findAttrValue(c.attrs, COLOUR_NAME_RE), size: findAttrValue(c.attrs, SIZE_NAME_RE),
             variantAttrs: JSON.stringify(c.attrs),
+            familyId: combosFamilyId,
             sku: c.sku.trim(),
             imageUrl: combineImages(comboImageUrl, imageUrl),
             colorPhotoUrl: comboImageUrl || null,
@@ -3396,8 +3418,7 @@ function App() {
     for (const p of products) {
       if (seen.has(p.id)) continue;
       seen.add(p.id);
-      const baseSku = baseSkuOf(p.sku);
-      const siblings = products.filter(x => x.category === p.category && baseSkuOf(x.sku) === baseSku);
+      const siblings = familyOf(products, p);
       if (siblings.length > 1) {
         siblings.forEach(s => seen.add(s.id));
         result.push({ isSingle: false, products: siblings.sort((a, b) => variantLabel(a).localeCompare(variantLabel(b))) });
@@ -3441,13 +3462,7 @@ function App() {
   const criticalItems  = lowStockItems.filter(p => p.stockQty === 0);
   const warningItems   = lowStockItems.filter(p => p.stockQty > 0);
 
-  // ── Reports state ──
-  const [rptStats, setRptStats] = useState(null);
-  const [rptLoading, setRptLoading] = useState(false);
   const today = new Date().toISOString().slice(0, 10);
-  const [rptFrom, setRptFrom] = useState('');
-  const [rptTo,   setRptTo]   = useState('');
-  const [rptRange, setRptRange] = useState('all');
 
   const loadReports = async (from, to) => {
     setRptLoading(true);
@@ -3940,10 +3955,7 @@ function App() {
             return true;
           });
           // Detect variant siblings for a product (same base SKU + category, any attribute)
-          const getColorSiblings = (p) => {
-            const base = baseSkuOf(p.sku);
-            return products.filter(x => x.id !== p.id && x.category === p.category && baseSkuOf(x.sku) === base);
-          };
+          const getColorSiblings = (p) => familyOf(products, p).filter(x => x.id !== p.id);
           // When a product card is clicked, either add directly or open variant picker for grouped variants
           const handleCatalogAdd = (p) => {
             const siblings = getColorSiblings(p);
@@ -3965,8 +3977,7 @@ function App() {
             for (const p of catalogProducts) {
               if (seen.has(p.id)) continue;
               seen.add(p.id);
-              const base = baseSkuOf(p.sku);
-              const siblings = catalogProducts.filter(x => x.category === p.category && baseSkuOf(x.sku) === base);
+              const siblings = familyOf(catalogProducts, p);
               if (siblings.length > 1) {
                 siblings.forEach(s => seen.add(s.id));
                 result.push([...siblings].sort((a, b) => {
@@ -4301,7 +4312,18 @@ function App() {
             </div>
             <label className="edit-featured-toggle" style={{margin:'8px 0'}}>
               <input type="checkbox" checked={form.showToWebsite}
-                onChange={e => setForm(f => ({...f, showToWebsite: e.target.checked}))} />
+                onChange={e => {
+                  // Each variant combination carries its own independent `active` flag (so a
+                  // seller can hide just one colour/size), but that means this master toggle
+                  // previously had no effect at all once any combination existed — flipping it
+                  // only ever changed the default for combinations generated afterward. Apply
+                  // it to every current combination too, so it actually does what it says.
+                  const checked = e.target.checked;
+                  setForm(f => ({
+                    ...f, showToWebsite: checked,
+                    combinations: (f.combinations || []).map(c => ({ ...c, active: checked })),
+                  }));
+                }} />
               <span>🌐 Show on Website</span>
             </label>
             <label className="edit-featured-toggle" style={{margin:'4px 0 8px'}}>
@@ -4416,10 +4438,11 @@ function App() {
                       </tr>
                     );
                   }
-                  // Multi-colour variant family — one parent row grouped by category + base SKU
-                  // (the product's parent identity, never its display name), expandable below.
+                  // Multi-variant family — one parent row grouped by familyId (or, for products
+                  // saved before it existed, the legacy category+base-SKU heuristic), expandable
+                  // below. Never the display name.
                   const rep = family.products[0];
-                  const famKey = `${rep.category ?? ''}|${baseSkuOf(rep.sku)}`;
+                  const famKey = rep.familyId || `${rep.category ?? ''}|${baseSkuOf(rep.sku)}`;
                   const isExpanded = expandedFamilies.has(famKey) || isSearching;
                   const totalStock = family.products.reduce((s, v) => s + (v.stockQty ?? 0), 0);
                   const isFamLow = totalStock < 5;
@@ -4436,7 +4459,11 @@ function App() {
                     <React.Fragment key={famKey}>
                       {/* Parent product row */}
                       <tr className={`inv-row inv-fam-row${familyIdx % 2 === 1 ? ' inv-row-alt' : ''} ${isFamOut ? 'row-critical' : isFamLow ? 'row-warning' : ''}`}>
-                        <td className="inv-sku">{baseSkuOf(rep.sku)}</td>
+                        {/* Once grouped by a real familyId, siblings' SKUs no longer need to
+                            share a prefix — show the representative row's own real SKU rather
+                            than a fabricated "base" fragment. Legacy (no familyId) families keep
+                            the old stripped display, since that fragment IS how they're grouped. */}
+                        <td className="inv-sku">{rep.familyId ? rep.sku : baseSkuOf(rep.sku)}</td>
                         <td className="inv-name-cell">
                           <button type="button" className="inv-name-toggle" onClick={toggleFamily} aria-expanded={isExpanded}
                             title={isExpanded ? 'Collapse colour variants' : 'Expand colour variants'}>
@@ -8180,7 +8207,17 @@ function App() {
             </label>
             <label className="edit-featured-toggle" style={{marginTop:'8px'}}>
               <input type="checkbox" checked={editModal.showToWebsite ?? false}
-                onChange={e => setEditModal(m => ({...m, showToWebsite: e.target.checked}))} />
+                onChange={e => {
+                  // Same reasoning as the Add Product form: each variant combination has its
+                  // own independent `active` flag, which otherwise silently overrides this
+                  // toggle on save (performEditSave sends `active: c.active` per combo) —
+                  // propagate the change to every current combination so the toggle has effect.
+                  const checked = e.target.checked;
+                  setEditModal(m => ({
+                    ...m, showToWebsite: checked,
+                    combinations: (m.combinations || []).map(c => ({ ...c, active: checked })),
+                  }));
+                }} />
               <span>🌐 Show on Website</span>
             </label>
             <label className="edit-featured-toggle" style={{marginTop:'8px'}}>
@@ -8586,8 +8623,10 @@ function ShopApp() {
   const [detailProduct, setDetailProduct] = useState(null);
   const [detailQty, setDetailQty] = useState(1);
   const [detailImgIdx, setDetailImgIdx] = useState(0);
-  const [detailColor, setDetailColor] = useState('');
-  const [detailSize, setDetailSize] = useState('');
+  // Generic current selection across every configured attribute group (Colour, Size,
+  // Fabric, or any custom one) — the single source of truth for the PDP variant picker,
+  // replacing the old colour/size-only detailColor/detailSize state.
+  const [detailAttrs, setDetailAttrs] = useState({});
 
   const [shopInfo, setShopInfo] = useState({ name: '', logoUrl: null });
   const [shopNotFound, setShopNotFound] = useState(false);
@@ -8826,6 +8865,33 @@ function ShopApp() {
         selectedAttrs,
       }];
     });
+  };
+
+  // Shared variant line renderer for a cart/checkout line item — shows the full selected
+  // attribute set (not just colour/size), so custom attributes like Fabric/Material are
+  // visible too. Used identically by the cart drawer and the checkout order summary.
+  const renderCartVariantLine = (i) => {
+    if (i.isCombo) return null;
+    const parts = [];
+    if (i.selectedColor) parts.push(i.selectedColor);
+    if (i.selectedAttrs) {
+      Object.entries(i.selectedAttrs).forEach(([k, v]) => {
+        if (!v) return;
+        if (COLOUR_NAME_RE.test(k) || SIZE_NAME_RE.test(k)) return; // already covered above/below
+        parts.push(`${k}: ${v}`);
+      });
+    }
+    if (i.selectedSize) parts.push(i.selectedSize);
+    if (parts.length === 0) return null;
+    return (
+      <div className="s2-cart-variant">
+        {i.selectedColor && (
+          <span className="s2-cart-color-dot"
+            style={{background: COLOR_CSS[i.selectedColor] || '#ccc', border: i.selectedColor==='White'?'1px solid #ddd':'none'}} />
+        )}
+        {parts.join(' · ')}
+      </div>
+    );
   };
 
   const updateCartQty = (key, delta) => {
@@ -9279,16 +9345,7 @@ function ShopApp() {
                                 {i.selectedProducts.map(sp => sp.name).join(', ')}
                               </div>
                             )}
-                            {!i.isCombo && (i.selectedColor || i.selectedSize) && (
-                              <div className="s2-cart-variant">
-                                {i.selectedColor && (
-                                  <span className="s2-cart-color-dot"
-                                    style={{background: COLOR_CSS[i.selectedColor] || '#ccc',
-                                      border: i.selectedColor==='White'?'1px solid #ddd':'none'}} />
-                                )}
-                                {[i.selectedColor, i.selectedSize].filter(Boolean).join(' · ')}
-                              </div>
-                            )}
+                            {renderCartVariantLine(i)}
                             <div className="s2-cart-price-each">₹{Number(i.price).toFixed(2)}</div>
                           </div>
                           <div className="s2-qty-wrap">
@@ -9348,7 +9405,11 @@ function ShopApp() {
                   <div className="s2-summary-title">Order Summary</div>
                   {cart.map(i => (
                     <div key={i.barcode} className="s2-summary-row">
-                      <span>{i.name} × {i.qty}</span><span>₹{(Number(i.price)*i.qty).toFixed(2)}</span>
+                      <div>
+                        <span>{i.name} × {i.qty}</span>
+                        {renderCartVariantLine(i)}
+                      </div>
+                      <span>₹{(Number(i.price)*i.qty).toFixed(2)}</span>
                     </div>
                   ))}
                   <div className="s2-summary-total"><span>Total</span><strong>₹{cartTotal.toFixed(2)}</strong></div>
@@ -9367,51 +9428,23 @@ function ShopApp() {
   if (detailProduct) {
     const dp = detailProduct;
     const dpUrls = imgUrls(dp);
-    // Group all colour-variant siblings (same name + category — the public API doesn't
-    // expose `sku`, so unlike the admin side this can't group by base SKU; see
-    // dedupeColorFamilies above) so we can render them as a single product with a colour picker.
-    // One entry PER DISTINCT COLOUR, not per row — a Colour+Size product has multiple rows per
-    // colour (one per size), and without this dedupe the picker rendered a duplicate chip per
-    // size (e.g. "Red" appearing twice for Red/S and Red/M). When more than one row shares a
-    // colour, prefer the one matching the currently-selected size, so switching colour doesn't
-    // silently also change the selected size when that size exists in the new colour too.
-    const colorFamily = (() => {
-      const raw = products.filter(p => p.category === dp.category && p.name === dp.name && p.color);
-      if (raw.length <= 1) return [];
-      const byColor = {};
-      raw.forEach(p => {
-        const existing = byColor[p.color];
-        if (!existing || (detailSize && p.size === detailSize && existing.size !== detailSize)) {
-          byColor[p.color] = p;
-        }
-      });
-      return Object.entries(byColor).map(([color, product]) => ({ color, product }));
-    })();
-    const hasColorFamily = colorFamily.length > 1;
-
-    // Aggregate size options across all siblings with the same name + category.
-    // If the colour family is active, only look at siblings with the same colour as dp.
-    const sizeSiblings = products.filter(p =>
-      p.category === dp.category &&
-      p.name === dp.name &&
-      (!hasColorFamily || p.color === dp.color)
-    );
-    // Build { size, product } pairs; preserve insertion order, deduplicate sizes
-    const sizeFamily = (() => {
-      const seen = new Set();
-      const result = [];
-      for (const sib of sizeSiblings) {
-        for (const s of (sib.size || '').split(',').map(x => x.trim()).filter(Boolean)) {
-          if (!seen.has(s)) { seen.add(s); result.push({ size: s, product: sib }); }
-        }
-      }
-      return result;
-    })();
-    const hasSizeFamily = sizeFamily.length > 0;
-    // Exclude colour siblings from "You May Also Like" since they're shown in the colour picker above.
-    // Other similar products are also deduped by colour family so each shows once.
+    // Build this product's variant "family" — every sibling row sharing category+name (the
+    // public API doesn't expose `sku`, so grouping stays by category+name). Every configured
+    // attribute (Colour, Size, Fabric, or any seller-defined custom one) is then driven
+    // generically off this one family and attrsOfProduct(), instead of separate hardcoded
+    // Colour/Size blocks — so a new attribute type never needs its own frontend logic.
+    const family = products.filter(p => p.category === dp.category && p.name === dp.name);
+    const attrGroups = attributeGroupsOfFamily(family);
+    const hasFamily = family.length > 1;
+    // Thin derived reads for the two call sites (addToCart) that still want the legacy
+    // colour/size strings for the cart line's selectedColor/selectedSize fields.
+    const detailColor = findAttrValue(detailAttrs, COLOUR_NAME_RE) || '';
+    const detailSize = findAttrValue(detailAttrs, SIZE_NAME_RE) || '';
+    // Exclude this product's own variant siblings from "You May Also Like" since they're
+    // already shown via the attribute pickers above; other similar products are deduped
+    // the same way so each shows once.
     const similar = dedupeColorFamilies(
-      products.filter(p => p.category === dp.category && p.id !== dp.id && !(hasColorFamily && p.name === dp.name))
+      products.filter(p => p.category === dp.category && p.id !== dp.id && !(hasFamily && p.name === dp.name))
     ).slice(0, 8);
     return (
       <>
@@ -9471,117 +9504,53 @@ function ShopApp() {
               <div className="s2-detail-price">₹{Number(dp.sellingPrice).toFixed(2)}</div>
             )}
 
-            {(hasColorFamily || dp.color) && (
-              <div className="s2-detail-attr-block">
-                <div className="s2-attr-lbl">Colour</div>
-                <div className="s2-detail-color-chips">
-                  {hasColorFamily ? colorFamily.map(({ color: c, product: variant }) => {
-                    const isOos = isOutOfStock(variant) || variant.active === false;
-                    return (
-                      <button key={c} disabled={isOos}
-                        className={`s2-color-chip ${c === dp.color ? 's2-color-chip-on' : ''} ${isOos ? 's2-color-chip-oos' : ''}`}
-                        onClick={() => {
-                          if (isOos) return;
-                          setDetailProduct(variant);
-                          setDetailQty(1);
-                          setDetailImgIdx(0);
-                          setDetailColor(c);
-                          // Keep detailSize in sync with whatever size this colour's row
-                          // actually has — otherwise it can go stale (e.g. staying "S" after
-                          // switching to a colour that only has "M"), which would then send
-                          // the wrong selectedSize to the cart even though stock/price (keyed
-                          // off the row's own id/barcode) stay correct either way.
-                          setDetailSize(variant.size?.split(',')[0]?.trim() || '');
-                        }}>
-                        <span className="s2-color-dot"
-                          style={{background: COLOR_CSS[c] || '#ccc', border: c === 'White' ? '1px solid #ddd' : 'none'}} />
-                        {c}
-                        {isOos && <span style={{fontSize:'0.72em',marginLeft:3,opacity:0.65}}>(Out)</span>}
-                      </button>
-                    );
-                  }) : dp.color.split(',').filter(Boolean).map(c => c.trim()).map(c => (
-                    <button key={c}
-                      className={`s2-color-chip ${detailColor === c ? 's2-color-chip-on' : ''}`}
-                      onClick={() => setDetailColor(detailColor === c ? '' : c)}>
-                      <span className="s2-color-dot"
-                        style={{background: COLOR_CSS[c] || '#ccc', border: c === 'White' ? '1px solid #ddd' : 'none'}} />
-                      {c}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {hasSizeFamily && (
-              <div className="s2-detail-attr-block">
-                <div className="s2-attr-lbl">Size</div>
-                <div className="s2-detail-size-chips">
-                  {sizeFamily.map(({ size: s, product: sibP }) => {
-                    const isSelected = detailSize === s;
-                    const isOos = isOutOfStock(sibP) || sibP.active === false;
-                    return (
-                      <button key={s} disabled={isOos}
-                        className={`s2-size-chip ${isSelected ? 's2-size-chip-on' : ''} ${isOos ? 's2-size-chip-oos' : ''}`}
-                        onClick={() => {
-                          if (isOos) return;
-                          if (sibP.id !== dp.id) {
-                            setDetailProduct(sibP);
-                            setDetailQty(1);
-                            setDetailImgIdx(0);
-                          }
-                          setDetailSize(s);
-                        }}>
-                        {s}
-                        {isOos && <span style={{fontSize:'0.72em',marginLeft:3,opacity:0.65}}>(Out)</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Generic variant attributes beyond Colour/Size — Pages, Material, Weight,
-                Storage, or any business-specific attribute. Same family (category+name,
-                since the public API doesn't expose sku) and same live-swap mechanism as
-                Colour/Size above: clicking a value swaps detailProduct to that sibling row,
-                so price/MRP/discount/SKU-for-display/image/stock update together. */}
-            {(() => {
-              const family = products.filter(p => p.category === dp.category && p.name === dp.name);
-              const parseAttrs = (p) => { try { return p.variantAttrs ? JSON.parse(p.variantAttrs) : {}; } catch { return {}; } };
-              const reserved = new Set(['colour', 'color', 'size']);
-              const attrNames = [...new Set(family.flatMap(p => Object.keys(parseAttrs(p)).filter(k => !reserved.has(k.trim().toLowerCase()))))];
-              if (attrNames.length === 0) return null;
-              return attrNames.map(attrName => {
-                const valueToProduct = {};
-                family.forEach(p => {
-                  const attrs = parseAttrs(p);
-                  const val = attrs[attrName];
-                  if (val && !(val in valueToProduct)) valueToProduct[val] = p;
-                });
-                const values = Object.keys(valueToProduct);
-                if (values.length === 0) return null;
-                return (
-                  <div className="s2-detail-attr-block" key={attrName}>
-                    <div className="s2-attr-lbl">{attrName}</div>
-                    <div className="s2-detail-size-chips">
-                      {values.map(val => {
-                        const variant = valueToProduct[val];
-                        const isSelected = variant.id === dp.id;
-                        const isOos = isOutOfStock(variant) || variant.active === false;
-                        return (
-                          <button key={val} disabled={isOos}
-                            className={`s2-size-chip ${isSelected ? 's2-size-chip-on' : ''} ${isOos ? 's2-size-chip-oos' : ''}`}
-                            onClick={() => { if (!isOos && variant.id !== dp.id) { setDetailProduct(variant); setDetailQty(1); setDetailImgIdx(0); } }}>
-                            {val}
-                            {isOos && <span style={{fontSize:'0.72em',marginLeft:3,opacity:0.65}}>(Out)</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
+            {/* Generic variant attribute pickers — Colour, Size, Fabric, or any seller-defined
+                custom attribute, all driven by the same mechanism: clicking a value resolves
+                the family row matching EVERY currently-selected attribute (never just the one
+                just clicked) via findMatchingVariant, and swaps detailProduct/detailAttrs to
+                it, so price/MRP/discount/SKU/image/stock update together. Unavailable values
+                for a not-yet-fully-resolved group are computed the same generic way. */}
+            {attrGroups.map(groupName => {
+              const isColourGroup = COLOUR_NAME_RE.test(groupName);
+              const options = availableValuesForGroup(family, detailAttrs, groupName);
+              if (options.length === 0) return null;
+              const selectedEntry = Object.entries(detailAttrs || {}).find(([k]) => k.trim().toLowerCase() === groupName.trim().toLowerCase());
+              const selectedValue = selectedEntry ? selectedEntry[1] : null;
+              return (
+                <div className="s2-detail-attr-block" key={groupName}>
+                  <div className="s2-attr-lbl">{groupName}</div>
+                  <div className={isColourGroup ? 's2-detail-color-chips' : 's2-detail-size-chips'}>
+                    {options.map(({ value, product: candidate }) => {
+                      const isSelected = selectedValue != null && String(selectedValue).trim().toLowerCase() === String(value).trim().toLowerCase();
+                      const isOos = isOutOfStock(candidate) || candidate.active === false;
+                      const chipClass = isColourGroup ? 's2-color-chip' : 's2-size-chip';
+                      return (
+                        <button key={value} disabled={isOos}
+                          className={`${chipClass} ${isSelected ? `${chipClass}-on` : ''} ${isOos ? `${chipClass}-oos` : ''}`}
+                          onClick={() => {
+                            if (isOos) return;
+                            const next = { ...detailAttrs, [groupName]: value };
+                            const match = findMatchingVariant(family, next);
+                            if (match) {
+                              setDetailProduct(match);
+                              setDetailAttrs(attrsOfProduct(match));
+                              setDetailQty(1);
+                              setDetailImgIdx(0);
+                            } else {
+                              setDetailAttrs(next);
+                            }
+                          }}>
+                          {isColourGroup && <span className="s2-color-dot"
+                            style={{background: COLOR_CSS[value] || '#ccc', border: value === 'White' ? '1px solid #ddd' : 'none'}} />}
+                          {value}
+                          {isOos && <span style={{fontSize:'0.72em',marginLeft:3,opacity:0.65}}>(Out)</span>}
+                        </button>
+                      );
+                    })}
                   </div>
-                );
-              });
-            })()}
+                </div>
+              );
+            })}
 
             {dp.description && (
               <div className="s2-detail-desc">
@@ -9633,7 +9602,7 @@ function ShopApp() {
                 const sUrls = imgUrls(p);
                 return (
                   <div key={p.id} className={`s2-similar-card ${isOutOfStock(p) ? 's2-card-soldout' : ''}`}
-                    onClick={() => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); }}>
+                    onClick={() => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailAttrs(attrsOfProduct(p)); window.scrollTo({top:0,behavior:'smooth'}); }}>
                     <div className="s2-similar-img-wrap">
                       {sUrls.length > 0
                         ? <img src={imgSrc(sUrls[0])} alt={p.name} />
@@ -9678,16 +9647,7 @@ function ShopApp() {
                               {i.selectedProducts.map(sp => sp.name).join(', ')}
                             </div>
                           )}
-                          {!i.isCombo && (i.selectedColor || i.selectedSize) && (
-                            <div className="s2-cart-variant">
-                              {i.selectedColor && (
-                                <span className="s2-cart-color-dot"
-                                  style={{background: COLOR_CSS[i.selectedColor] || '#ccc',
-                                    border: i.selectedColor==='White'?'1px solid #ddd':'none'}} />
-                              )}
-                              {[i.selectedColor, i.selectedSize].filter(Boolean).join(' · ')}
-                            </div>
-                          )}
+                          {renderCartVariantLine(i)}
                           <div className="s2-cart-price-each">₹{Number(i.price).toFixed(2)}</div>
                         </div>
                         <div className="s2-qty-wrap">
@@ -9747,7 +9707,11 @@ function ShopApp() {
                 <div className="s2-summary-title">Order Summary</div>
                 {cart.map(i => (
                   <div key={i.barcode} className="s2-summary-row">
-                    <span>{i.name} × {i.qty}</span><span>₹{(Number(i.price)*i.qty).toFixed(2)}</span>
+                    <div>
+                      <span>{i.name} × {i.qty}</span>
+                      {renderCartVariantLine(i)}
+                    </div>
+                    <span>₹{(Number(i.price)*i.qty).toFixed(2)}</span>
                   </div>
                 ))}
                 <div className="s2-summary-total"><span>Total</span><strong>₹{cartTotal.toFixed(2)}</strong></div>
@@ -9832,7 +9796,13 @@ function ShopApp() {
         )}
         <div className="s2-track-items">
           {(order.items || []).map((item, idx) => (
-            <div key={idx} className="s2-track-item"><span>{item.productName} × {item.quantity}</span><span>₹{Number(item.lineTotal).toFixed(2)}</span></div>
+            <div key={idx} className="s2-track-item">
+              <div>
+                <span>{item.productName} × {item.quantity}</span>
+                {variantLabel(item) && <div className="s2-track-item-variant">{variantLabel(item)}</div>}
+              </div>
+              <span>₹{Number(item.lineTotal).toFixed(2)}</span>
+            </div>
           ))}
           <div className="s2-track-total"><span>Total</span><strong>₹{Number(order.totalAmount).toFixed(2)}</strong></div>
         </div>
@@ -10009,7 +9979,7 @@ function ShopApp() {
                   const urls = imgUrls(p);
                   return (
                     <div key={p.id} className="s2-wl-card">
-                      <div className="s2-wl-card-img" onClick={() => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); }}>
+                      <div className="s2-wl-card-img" onClick={() => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailAttrs(attrsOfProduct(p)); window.scrollTo({top:0,behavior:'smooth'}); }}>
                         {urls.length > 0
                           ? <img src={imgSrc(urls[0])} alt={p.name} />
                           : <div className="s2-wl-card-placeholder">💎</div>}
@@ -10221,7 +10191,7 @@ function ShopApp() {
                     // opens the detail page's picker instead of silently adding whichever row
                     // happens to represent the card.
                     const hasColorSiblings = products.some(x => x.id !== p.id && x.category === p.category && x.name === p.name);
-                    const openDetail = () => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailColor(p.color?.split(',')[0]?.trim()||''); setDetailSize(p.size?.split(',')[0]?.trim()||''); window.scrollTo({top:0,behavior:'smooth'}); };
+                    const openDetail = () => { setDetailProduct(p); setDetailQty(1); setDetailImgIdx(0); setDetailAttrs(attrsOfProduct(p)); window.scrollTo({top:0,behavior:'smooth'}); };
                     return (
                     <div key={p.id} className={`s2-card ${isOutOfStock(p) ? 's2-card-soldout' : ''}`}
                       onClick={openDetail}>
@@ -10344,16 +10314,7 @@ function ShopApp() {
                               {i.selectedProducts.map(sp => sp.name).join(', ')}
                             </div>
                           )}
-                          {!i.isCombo && (i.selectedColor || i.selectedSize) && (
-                            <div className="s2-cart-variant">
-                              {i.selectedColor && (
-                                <span className="s2-cart-color-dot"
-                                  style={{background: COLOR_CSS[i.selectedColor] || '#ccc',
-                                    border: i.selectedColor==='White'?'1px solid #ddd':'none'}} />
-                              )}
-                              {[i.selectedColor, i.selectedSize].filter(Boolean).join(' · ')}
-                            </div>
-                          )}
+                          {renderCartVariantLine(i)}
                           <div className="s2-cart-price-each">₹{Number(i.price).toFixed(2)}</div>
                         </div>
                         <div className="s2-qty-wrap">
@@ -10413,7 +10374,11 @@ function ShopApp() {
                 <div className="s2-summary-title">Order Summary</div>
                 {cart.map(i => (
                   <div key={i.barcode} className="s2-summary-row">
-                    <span>{i.name} × {i.qty}</span><span>₹{(Number(i.price)*i.qty).toFixed(2)}</span>
+                    <div>
+                      <span>{i.name} × {i.qty}</span>
+                      {renderCartVariantLine(i)}
+                    </div>
+                    <span>₹{(Number(i.price)*i.qty).toFixed(2)}</span>
                   </div>
                 ))}
                 <div className="s2-summary-total"><span>Total</span><strong>₹{cartTotal.toFixed(2)}</strong></div>

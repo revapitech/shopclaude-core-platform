@@ -59,7 +59,8 @@ class ProductPublishingTest {
             10, 2, null, "Wireless headphones", false, false, null,
             active,          // position 16 — the active / showToWebsite flag
             null, false, "OTHER", null, null, null, null, null, null, null,
-            null, null, null, null, null
+            null, null, null, null, null,
+            null // familyId
         );
     }
 

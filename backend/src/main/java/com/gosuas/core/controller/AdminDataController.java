@@ -184,8 +184,9 @@ public class AdminDataController {
                     im.put("sku",         i.getBarcode()       != null ? i.getBarcode()       : "");
                     im.put("quantity",    i.getQuantity()      != null ? i.getQuantity()      : 0);
                     im.put("price",       i.getUnitPrice()     != null ? i.getUnitPrice()     : 0);
-                    im.put("color",       i.getSelectedColor() != null ? i.getSelectedColor() : "");
-                    im.put("size",        i.getSelectedSize()  != null ? i.getSelectedSize()  : "");
+                    im.put("color",        i.getSelectedColor()    != null ? i.getSelectedColor()    : "");
+                    im.put("size",         i.getSelectedSize()     != null ? i.getSelectedSize()     : "");
+                    im.put("variantAttrs", i.getSelectedAttrsJson());
                     return im;
                 }).collect(Collectors.toList())
                 : List.of();

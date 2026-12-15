@@ -1,6 +1,7 @@
 package com.gosuas.core.dto;
 
 import java.math.BigDecimal;
+import java.util.UUID;
 
 public record ProductRequest(
         String name,
@@ -34,5 +35,6 @@ public record ProductRequest(
         String discountType,
         java.math.BigDecimal discountValue,
         java.time.LocalDateTime discountStart,
-        java.time.LocalDateTime discountEnd
+        java.time.LocalDateTime discountEnd,
+        UUID familyId
 ) {}
