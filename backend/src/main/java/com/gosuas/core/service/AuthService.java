@@ -169,12 +169,12 @@ public class AuthService {
      * Computes the plan expiry for a new subscription.
      * FREE plan → no expiry.
      * MONTHLY → now + 1 month.
-     * YEARLY  → now + 15 months (12 paid + 3 free).
+     * YEARLY  → now + 13 months (12 paid + 1 free).
      */
     static LocalDateTime computePlanExpiry(String plan, String billingCycle) {
         if (!"STARTER".equals(plan) && !"PRO".equals(plan)) return null;
         return "YEARLY".equals(billingCycle)
-                ? LocalDateTime.now().plusMonths(15)
+                ? LocalDateTime.now().plusMonths(13)
                 : LocalDateTime.now().plusMonths(1);
     }
 }

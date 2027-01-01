@@ -247,10 +247,10 @@ class SubscriptionPaymentIdempotencyTest {
         assertThat(activeTenant.getSubscriptionStatus()).isEqualTo("ACTIVE");
     }
 
-    // ── 7. Yearly upgrade sets correct 15-month expiry ───────────────────────
+    // ── 7. Yearly upgrade sets correct 13-month expiry ───────────────────────
 
     @Test
-    void yearlyUpgrade_sets15MonthExpiry() throws Exception {
+    void yearlyUpgrade_sets13MonthExpiry() throws Exception {
         activeTenant.setPlanExpiresAt(null);  // fresh tenant, no existing expiry
 
         String orderId = "ord_yr", payId = "pay_yr";
@@ -264,8 +264,8 @@ class SubscriptionPaymentIdempotencyTest {
                 "razorpaySignature", realSig(orderId, payId)));
 
         assertThat(activeTenant.getPlanExpiresAt())
-                .isAfter(before.plusMonths(14))
-                .isBefore(before.plusMonths(15).plusSeconds(5));
+                .isAfter(before.plusMonths(12))
+                .isBefore(before.plusMonths(13).plusSeconds(5));
     }
 
     // ── 8. Manually-suspended tenant: subscriptionStatus restored, status kept INACTIVE ──

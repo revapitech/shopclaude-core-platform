@@ -33,7 +33,7 @@ const PLAN_CONFIG = {
       'Analytics & daily reports',
     ],
     monthly: { price: `₹${formatINR(MONTHLY_PRICE)}`, display: `₹${formatINR(MONTHLY_PRICE)}`, amount: MONTHLY_PRICE, period: 'per month' },
-    yearly:  { price: `₹${formatINR(YEARLY_PRICE)}`,  display: `₹${formatINR(YEARLY_PRICE)}`,  amount: YEARLY_PRICE,  period: '15 months (12 paid + 3 free)', save: '3 Months Free' },
+    yearly:  { price: `₹${formatINR(YEARLY_PRICE)}`,  display: `₹${formatINR(YEARLY_PRICE)}`,  amount: YEARLY_PRICE,  period: '13 months (12 paid + 1 free)', save: '1 Month Free' },
   },
 };
 
@@ -139,7 +139,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
         amount: orderData.amount,
         currency: 'INR',
         name: 'theshopclaude',
-        description: `${selectedPlan} Plan — ${pricing.display}${billingCycle === 'yearly' ? '/year (15 months)' : '/month'}`,
+        description: `${selectedPlan} Plan — ${pricing.display}${billingCycle === 'yearly' ? '/year (13 months)' : '/month'}`,
         order_id: orderData.razorpayOrderId,
         image: '/logo.png',
         prefill: { name: ownerName, email: ownerEmail, contact: phone },
@@ -359,7 +359,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
               <div className="sc-modal-cycle-indicator" style={{ transform: `translateX(${billingCycle === 'yearly' ? '100%' : '0%'})` }} />
               {[
                 { key: 'monthly', label: 'Monthly',  sub: '₹999 / month' },
-                { key: 'yearly',  label: 'Yearly',   sub: '₹9,588 · 15 months' },
+                { key: 'yearly',  label: 'Yearly',   sub: '₹9,588 · 13 months' },
               ].map(c => (
                 <button key={c.key} type="button" onClick={() => setBillingCycle(c.key)}
                   className={`sc-modal-cycle-btn${billingCycle === c.key ? ' active' : ''}`}
@@ -370,7 +370,7 @@ function SignupModal({ initialShopName = '', initialPlan = 'STARTER', initialBil
               ))}
             </div>
             {billingCycle === 'yearly' && (
-              <div className="sc-modal-free-note">Pay for 12 months — get 3 months free (15 months total access)</div>
+              <div className="sc-modal-free-note">Pay for 12 months — get 1 month free (13 months total access)</div>
             )}
 
             {/* Summary */}
@@ -1037,7 +1037,7 @@ export default function LandingPage({ onSignIn = null }) {
               type="button" onClick={() => setPricingCycle('yearly')}
               aria-pressed={pricingCycle === 'yearly'}>
               Yearly
-              <span className="sc-toggle-save-chip">3 Months Free</span>
+              <span className="sc-toggle-save-chip">1 Month Free</span>
             </button>
           </div>
         </div>
@@ -1071,9 +1071,9 @@ export default function LandingPage({ onSignIn = null }) {
 
             <div className="sc-pricing-free-badge" style={{ visibility: pricingCycle === 'yearly' ? 'visible' : 'hidden' }} aria-hidden={pricingCycle !== 'yearly'}>
               <span className="sc-free-glow-dot" />
-              3 Months Free · 15 Months Total Access
+              1 Month Free · 13 Months Total Access
             </div>
-            <div className="sc-pricing-free-note" style={{ visibility: pricingCycle === 'yearly' ? 'visible' : 'hidden' }} aria-hidden={pricingCycle !== 'yearly'}>Pay for 12 months and get 3 additional months at no cost</div>
+            <div className="sc-pricing-free-note" style={{ visibility: pricingCycle === 'yearly' ? 'visible' : 'hidden' }} aria-hidden={pricingCycle !== 'yearly'}>Pay for 12 months and get 1 additional month at no cost</div>
 
             <div className="sc-pricing-divider" />
 
