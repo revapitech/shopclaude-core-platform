@@ -298,13 +298,13 @@ public class TenantController {
             return ResponseEntity.ok(tenant);
         }
 
-        // Compute expiry: YEARLY = 15 months (12 paid + 3 free), MONTHLY = 1 month.
+        // Compute expiry: YEARLY = 13 months (12 paid + 1 free), MONTHLY = 1 month.
         // Stack on top of an unexpired plan so early renewals never waste remaining days.
         LocalDateTime baseTime = (tenant.getPlanExpiresAt() != null && tenant.getPlanExpiresAt().isAfter(LocalDateTime.now()))
                 ? tenant.getPlanExpiresAt()
                 : LocalDateTime.now();
         LocalDateTime expiresAt = "YEARLY".equals(billingCycle)
-                ? baseTime.plusMonths(15)
+                ? baseTime.plusMonths(13)
                 : baseTime.plusMonths(1);
 
         // Amount is derived from the validated plan+billingCycle on the server — the same value that

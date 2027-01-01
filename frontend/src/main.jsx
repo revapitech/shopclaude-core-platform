@@ -2220,7 +2220,7 @@ function App() {
   // Pricing for plan upgrades. Backend is the source of truth for amounts (server computes paise).
   const PLAN_PRICING = {
     MONTHLY: { label: '₹999',   period: 'per month',  months: 1  },
-    YEARLY:  { label: '₹9,588', period: 'per year',   months: 15, save: '3 months free' },
+    YEARLY:  { label: '₹9,588', period: 'per year',   months: 13, save: '1 month free' },
   };
 
   const upgradeToPlan = async (billingCycle) => {
@@ -2247,7 +2247,7 @@ function App() {
         amount: amountPaise,
         currency: 'INR',
         name: tenantInfo?.name || 'ShopClaude',
-        description: billingCycle === 'YEARLY' ? 'ShopClaude Yearly Plan (15 months)' : 'ShopClaude Monthly Plan',
+        description: billingCycle === 'YEARLY' ? 'ShopClaude Yearly Plan (13 months)' : 'ShopClaude Monthly Plan',
         order_id: razorpayOrderId,
         prefill: { name: tenantInfo?.name || '', contact: tenantInfo?.phoneNumber || '' },
         theme: { color: '#7B1D3A' },
@@ -6103,7 +6103,7 @@ function App() {
                       <div style={{fontSize:11,fontWeight:800,color:'rgba(255,255,255,0.65)',letterSpacing:1,marginBottom:8,textTransform:'uppercase',position:'relative',zIndex:1}}>Yearly</div>
                       <div style={{fontSize:34,fontWeight:800,color:'#fff',lineHeight:1,position:'relative',zIndex:1}}>₹9,588</div>
                       <div style={{fontSize:12,color:'rgba(255,255,255,0.6)',marginBottom:8,position:'relative',zIndex:1}}>per year</div>
-                      <div style={{background:'rgba(255,255,255,0.15)',borderRadius:12,padding:'2px 10px',marginBottom:10,fontSize:11,color:'#F5D78E',fontWeight:700,position:'relative',zIndex:1}}>3 months free — 15 months total</div>
+                      <div style={{background:'rgba(255,255,255,0.15)',borderRadius:12,padding:'2px 10px',marginBottom:10,fontSize:11,color:'#F5D78E',fontWeight:700,position:'relative',zIndex:1}}>1 month free — 13 months total</div>
                       <div style={{fontSize:12,color:'rgba(255,255,255,0.65)',marginBottom:18,position:'relative',zIndex:1}}>₹799/month effective</div>
                       <button className="plan-btn-yearly" onClick={() => upgradeToPlan('YEARLY')} disabled={!!upgradingPlan} style={{position:'relative',zIndex:1}}>
                         {upgradingPlan==='YEARLY' ? 'Processing…' : isPaid ? 'Renew Yearly' : 'Subscribe Yearly'}

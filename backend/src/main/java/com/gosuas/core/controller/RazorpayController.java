@@ -32,7 +32,7 @@ public class RazorpayController {
     private String razorpayMode;
 
     // Server-side plan pricing (paise) — single source of truth so the client can't tamper with amounts.
-    // STARTER is the current plan. YEARLY = 15 months (12 paid + 3 free).
+    // STARTER is the current plan. YEARLY = 13 months (12 paid + 1 free).
     // PRO:* entries kept for backward compat so existing LandingPage PRO signup still works;
     // PRO is not offered from the admin upgrade page but is still selectable on the LandingPage.
     private static final Map<String, Integer> PLAN_PRICES_PAISE = Map.of(

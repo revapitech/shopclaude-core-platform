@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.*;
  *
  * Rules:
  *   - MONTHLY → plan expires in 1 month
- *   - YEARLY  → plan expires in 15 months (12 paid + 3 free)
+ *   - YEARLY  → plan expires in 13 months (12 paid + 1 free)
  *   - FREE    → no expiry (null)
  *   - Any value other than "YEARLY" normalises to "MONTHLY"
  *
@@ -50,20 +50,20 @@ class UpgradePlanTest {
     }
 
     @Test
-    void yearlyUpgrade_expiresIn15Months() {
+    void yearlyUpgrade_expiresIn13Months() {
         LocalDateTime before = LocalDateTime.now();
         LocalDateTime expiry = computeExpiry("STARTER", "YEARLY");
         assertThat(expiry).isNotNull();
-        assertThat(expiry).isAfter(before.plusMonths(14));
-        assertThat(expiry).isBefore(before.plusMonths(15).plusSeconds(5));
+        assertThat(expiry).isAfter(before.plusMonths(12));
+        assertThat(expiry).isBefore(before.plusMonths(13).plusSeconds(5));
     }
 
     @Test
-    void yearlyGives3FreeMonths_comparedToMonthly() {
-        // A YEARLY subscriber should get ~14 more months than a MONTHLY subscriber
+    void yearlyGives1FreeMonth_comparedToMonthly() {
+        // A YEARLY subscriber should get ~12 more months than a MONTHLY subscriber
         LocalDateTime monthlyExpiry = computeExpiry("STARTER", "MONTHLY");
         LocalDateTime yearlyExpiry  = computeExpiry("STARTER", "YEARLY");
-        assertThat(yearlyExpiry).isAfter(monthlyExpiry.plusMonths(13));
+        assertThat(yearlyExpiry).isAfter(monthlyExpiry.plusMonths(11));
     }
 
     @Test
